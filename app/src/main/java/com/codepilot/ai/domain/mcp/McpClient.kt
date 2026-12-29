@@ -169,7 +169,7 @@ class McpClient(private val httpClient: OkHttpClient) {
             val jsonText = extractJsonText(body, resp.header("Content-Type"))
                 ?: throw McpException("Empty response from ${server.name} for $method")
             val root = try {
-                ProviderJson.parseToJsonElement(jsonText) as? JsonObject
+                ProviderJson.lenient.parseToJsonElement(jsonText) as? JsonObject
                     ?: throw McpException("Response from ${server.name} is not a JSON object")
             } catch (e: McpException) {
                 throw e
@@ -196,7 +196,7 @@ class McpClient(private val httpClient: OkHttpClient) {
         return listOfNotNull(
             name?.let { if (version != null) "$it $version" else it },
             protocol?.let { "protocol $it" }
-        ).joinToString(", ").ifBlank { ProviderJson.encodeToString(JsonElement.serializer(), result).take(200) }
+        ).joinToString(", ").ifBlank { ProviderJson.lenient.encodeToString(JsonElement.serializer(), result).take(200) }
     }
 
     companion object {
@@ -227,7 +227,7 @@ object McpProtocol {
                 name = name,
                 description = tool.str("description").orEmpty(),
                 inputSchemaJson = tool["inputSchema"]?.let {
-                    ProviderJson.encodeToString(JsonElement.serializer(), it)
+                    ProviderJson.lenient.encodeToString(JsonElement.serializer(), it)
                 } ?: "{}"
             )
         }
@@ -250,7 +250,7 @@ object McpProtocol {
         if (parts.isEmpty()) {
             // Fall back to structuredContent if the server sends only that.
             result["structuredContent"]?.let {
-                parts.add(ProviderJson.encodeToString(JsonElement.serializer(), it))
+                parts.add(ProviderJson.lenient.encodeToString(JsonElement.serializer(), it))
             }
         }
         return parts.joinToString("\n").ifBlank { "(empty result)" }

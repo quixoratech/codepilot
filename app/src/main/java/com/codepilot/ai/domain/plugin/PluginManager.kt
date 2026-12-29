@@ -170,7 +170,7 @@ class PluginManager(private val pluginsRoot: File) {
 
     companion object {
         fun parseManifest(jsonText: String): PluginManifest {
-            val root = ProviderJson.parseToJsonElement(jsonText) as? JsonObject
+            val root = ProviderJson.lenient.parseToJsonElement(jsonText) as? JsonObject
                 ?: throw IllegalArgumentException("manifest.json must be a JSON object")
             fun str(name: String): String =
                 (root[name] as? JsonPrimitive)?.contentOrNullSafe().orEmpty()
