@@ -1,0 +1,384 @@
+# CodePilot AI — Android build & verification on GitHub-hosted runners.
+#
+# Builds the debug APK (priority), runs unit tests, attempts the release APK,
+# verifies APK metadata/ABI contents with aapt2/apksigner, and uploads APKs +
+# full build logs as workflow artifacts for download from the run page.
+#
+# Versions are pinned to the project's actual requirements (no silent upgrades):
+#   JDK 17 (AGP 8.7.3 requirement), Gradle 8.9 (gradle-wrapper.properties),
+#   Android SDK platform 35 + build-tools 35 (compileSdk/targetSdk 35).
+#
+# Release signing (optional, never invented): if the repository secrets below
+# are set, the workflow decodes the keystore and writes keystore.properties so
+# the existing signing config in app/build.gradle.kts signs the release APK.
+# Without them, assembleRelease still runs and produces an UNSIGNED APK.
+#   CODEPILOT_KEYSTORE_B64   base64-encoded .keystore file
+#   CODEPILOT_STORE_PASSWORD keystore password
+#   CODEPILOT_KEY_ALIAS      key alias
+#   CODEPILOT_KEY_PASSWORD   key password
+# See docs/GITHUB_ACTIONS_BUILD.md.
+
+name: Android Build
+
+on:
+  push:
+    branches: [main, arena/b04a15b8-codepilot]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build, test & verify APKs
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17 (required by AGP 8.7.3)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # GitHub ubuntu runners ship a preinstalled Android SDK at
+      # $ANDROID_HOME (/usr/local/lib/android/sdk) with cmdline-tools.
+      # (android-actions/setup-android@v3 failed on the runner image in run
+      # 52536278055, so we drive sdkmanager directly — deterministic.)
+      - name: Install Android SDK platform 35 + build-tools 35
+        run: |
+          set -euo pipefail
+          echo "ANDROID_HOME=${ANDROID_HOME:-<unset>}"
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER="$(find "$SDK_ROOT" -name sdkmanager -type f | sort | tail -1)"
+          echo "sdkmanager: $SDKMANAGER"
+          "$SDKMANAGER" --version
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+          "$SDKMANAGER" --list_installed | grep -E "platforms;android-35|build-tools;35" || true
+
+      - name: Set up Gradle 8.9 (with dependency caching)
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+          cache-read-only: false
+
+      - name: Generate Gradle wrapper if missing (Gradle 8.9)
+        run: |
+          set +e
+          set -uo pipefail
+          mkdir -p logs
+          esc() { perl -pe 's/%/%25/g; s/\r/%0D/g; s/\n/%0A/g'; }
+          {
+            echo "== diagnostics =="
+            echo "java: $(java -version 2>&1 | head -1)"
+            echo "JAVA_HOME=${JAVA_HOME:-<unset>}"
+            echo "gradle on PATH: $(command -v gradle || echo NOT_FOUND)"
+            ls -la gradlew gradle/wrapper/ 2>&1 || true
+          } 2>&1 | tee logs/wrapper.log
+          GRADLE_BIN="$(command -v gradle || true)"
+          if [ -z "$GRADLE_BIN" ]; then
+            echo "gradle not on PATH — downloading Gradle 8.9 directly" | tee -a logs/wrapper.log
+            curl -sL -o /tmp/gradle-8.9-bin.zip https://services.gradle.org/distributions/gradle-8.9-bin.zip
+            unzip -q /tmp/gradle-8.9-bin.zip -d /tmp
+            GRADLE_BIN=/tmp/gradle-8.9/bin/gradle
+          fi
+          "$GRADLE_BIN" --version 2>&1 | tee -a logs/wrapper.log
+          if [ ! -f gradle/wrapper/gradle-wrapper.jar ]; then
+            echo "Wrapper jar missing — generating with Gradle 8.9 ..." | tee -a logs/wrapper.log
+            "$GRADLE_BIN" wrapper --gradle-version 8.9 --distribution-type bin 2>&1 | tee -a logs/wrapper.log
+            WRAPPER_EXIT=${PIPESTATUS[0]}
+          else
+            echo "Wrapper jar present, keeping as-is." | tee -a logs/wrapper.log
+            WRAPPER_EXIT=0
+          fi
+          chmod +x gradlew 2>/dev/null || true
+          ls -la gradlew gradlew.bat gradle/wrapper/ 2>&1 | tee -a logs/wrapper.log
+          ./gradlew --version 2>&1 | tee -a logs/wrapper.log || true
+          if [ "$WRAPPER_EXIT" -ne 0 ]; then
+            echo "::error title=Gradle wrapper generation failed::$(tail -c 3500 logs/wrapper.log | esc)"
+            exit "$WRAPPER_EXIT"
+          fi
+
+      - name: Prepare release signing (only if secrets are configured)
+        env:
+          CODEPILOT_KEYSTORE_B64: ${{ secrets.CODEPILOT_KEYSTORE_B64 }}
+          CODEPILOT_STORE_PASSWORD: ${{ secrets.CODEPILOT_STORE_PASSWORD }}
+          CODEPILOT_KEY_ALIAS: ${{ secrets.CODEPILOT_KEY_ALIAS }}
+          CODEPILOT_KEY_PASSWORD: ${{ secrets.CODEPILOT_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "${CODEPILOT_KEYSTORE_B64:-}" ]; then
+            echo "Release signing secrets found — decoding keystore."
+            mkdir -p "$RUNNER_TEMP/signing"
+            echo "$CODEPILOT_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/signing/release.keystore"
+            {
+              echo "storeFile=$RUNNER_TEMP/signing/release.keystore"
+              echo "storePassword=$CODEPILOT_STORE_PASSWORD"
+              echo "keyAlias=$CODEPILOT_KEY_ALIAS"
+              echo "keyPassword=$CODEPILOT_KEY_PASSWORD"
+            } > keystore.properties
+            echo "keystore.properties written (contents redacted)."
+          else
+            echo "No release signing secrets configured — release APK will be UNSIGNED."
+            echo "See docs/GITHUB_ACTIONS_BUILD.md for the required secrets."
+          fi
+
+      - name: Run unit tests
+        id: tests
+        continue-on-error: true
+        run: |
+          set +e
+          set -uo pipefail
+          mkdir -p logs
+          ./gradlew :app:testDebugUnitTest --stacktrace 2>&1 | tee logs/unit-tests.log
+          GRADLE_EXIT=${PIPESTATUS[0]}
+          echo "gradle exit: $GRADLE_EXIT" | tee -a logs/unit-tests.log
+          exit "$GRADLE_EXIT"
+
+      - name: Build debug APK
+        id: debug
+        continue-on-error: true
+        run: |
+          set +e
+          set -uo pipefail
+          mkdir -p logs
+          ./gradlew :app:assembleDebug --stacktrace 2>&1 | tee logs/build-debug.log
+          GRADLE_EXIT=${PIPESTATUS[0]}
+          echo "gradle exit: $GRADLE_EXIT" | tee -a logs/build-debug.log
+          exit "$GRADLE_EXIT"
+
+      - name: Build release APK (signed if secrets set, else unsigned)
+        id: release
+        continue-on-error: true
+        run: |
+          set +e
+          set -uo pipefail
+          mkdir -p logs
+          ./gradlew :app:assembleRelease --stacktrace 2>&1 | tee logs/build-release.log
+          GRADLE_EXIT=${PIPESTATUS[0]}
+          echo "gradle exit: $GRADLE_EXIT" | tee -a logs/build-release.log
+          exit "$GRADLE_EXIT"
+
+      - name: Verify APK contents (aapt2 / apksigner / zip listing)
+        if: always()
+        run: |
+          set -uo pipefail
+          mkdir -p logs
+          AAPT2="$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort | tail -1)"
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort | tail -1)"
+          {
+            echo "== aapt2: $AAPT2"
+            echo "== apksigner: $APKSIGNER"
+            for APK in app/build/outputs/apk/debug/*.apk app/build/outputs/apk/release/*.apk; do
+              [ -f "$APK" ] || continue
+              echo ""
+              echo "===== $APK ====="
+              ls -la "$APK"
+              sha256sum "$APK"
+              echo "--- native libraries (.so) ---"
+              unzip -l "$APK" | grep -E "\.so$" || echo "(no .so entries)"
+              echo "--- aapt2 badging (key lines) ---"
+              "$AAPT2" dump badging "$APK" 2>/dev/null | grep -E "^package:|^application-label:|^sdkVersion:|^targetSdkVersion:|native-code:" || true
+              echo "--- permissions ---"
+              "$AAPT2" dump permissions "$APK" 2>/dev/null || true
+              echo "--- signature check ---"
+              if "$APKSIGNER" verify "$APK" 2>/dev/null; then
+                echo "SIGNED OK"
+                "$APKSIGNER" verify --print-certs "$APK" 2>/dev/null | head -3 || true
+              else
+                echo "UNSIGNED or signature verification failed (expected for unsigned release)"
+              fi
+            done
+            echo ""
+            echo "== expected artifacts =="
+            ls -la app/build/outputs/apk/debug/ app/build/outputs/apk/release/ 2>/dev/null || true
+          } 2>&1 | tee logs/apk-verification.log
+
+      - name: Upload debug APK artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: CodePilotAI-debug-apk
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            logs/build-debug.log
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Upload release APK artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: CodePilotAI-release-apk
+          path: |
+            app/build/outputs/apk/release/*.apk
+            logs/build-release.log
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Upload logs & test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: CodePilotAI-build-logs
+          path: |
+            logs/
+            app/build/reports/tests/
+            app/build/test-results/
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Upload generated Gradle wrapper files
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: CodePilotAI-gradle-wrapper
+          path: |
+            gradlew
+            gradlew.bat
+            gradle/wrapper/gradle-wrapper.jar
+            gradle/wrapper/gradle-wrapper.properties
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Job summary
+        if: always()
+        env:
+          TESTS_OUTCOME: ${{ steps.tests.outcome }}
+          DEBUG_OUTCOME: ${{ steps.debug.outcome }}
+          RELEASE_OUTCOME: ${{ steps.release.outcome }}
+        run: |
+          {
+            echo "## CodePilot AI — build summary"
+            echo ""
+            echo "| Stage | Result |"
+            echo "|---|---|"
+            echo "| Unit tests (:app:testDebugUnitTest) | $TESTS_OUTCOME |"
+            echo "| Debug APK (:app:assembleDebug) | $DEBUG_OUTCOME |"
+            echo "| Release APK (:app:assembleRelease) | $RELEASE_OUTCOME |"
+            echo ""
+            echo "Artifacts: \`CodePilotAI-debug-apk\`, \`CodePilotAI-release-apk\`, \`CodePilotAI-build-logs\` (this run's Artifacts section)."
+            if [ -f app/build/outputs/apk/debug/CodePilotAI-arm32-debug.apk ]; then
+              echo "Debug APK: \`CodePilotAI-arm32-debug.apk\` ($(stat -c%s app/build/outputs/apk/debug/CodePilotAI-arm32-debug.apk) bytes)"
+            fi
+            if [ -f app/build/outputs/apk/release/CodePilotAI-arm32-release.apk ]; then
+              echo "Release APK: \`CodePilotAI-arm32-release.apk\` ($(stat -c%s app/build/outputs/apk/release/CodePilotAI-arm32-release.apk) bytes)"
+            fi
+            echo ""
+            echo "Full details in logs/apk-verification.log (build-logs artifact)."
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat "$GITHUB_STEP_SUMMARY"
+
+      # Publish the APKs as GitHub Release assets (direct .apk downloads —
+      # no zip extraction needed on the phone). Rolling prerelease tag
+      # v1.0.0: created on first successful build, assets replaced (--clobber)
+      # on subsequent runs. Runs only on push events when tests+debug+release
+      # all succeeded, so releases always correspond to verified builds.
+      - name: Publish APKs to GitHub Release (direct downloads)
+        if: >-
+          always() && github.event_name == 'push' &&
+          steps.tests.outcome == 'success' && steps.debug.outcome == 'success' &&
+          steps.release.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -uo pipefail
+          TAG="v1.0.0"
+          DEBUG_APK="app/build/outputs/apk/debug/CodePilotAI-arm32-debug.apk"
+          RELEASE_APK="app/build/outputs/apk/release/CodePilotAI-arm32-release.apk"
+          ls -la "$DEBUG_APK" "$RELEASE_APK"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG exists — replacing APK assets."
+            gh release upload "$TAG" "$DEBUG_APK" "$RELEASE_APK" --clobber
+          else
+            echo "Creating release $TAG."
+            gh release create "$TAG" \
+              --target "$GITHUB_SHA" \
+              --prerelease \
+              --title "CodePilot AI v1.0.0 (CI build)" \
+              --notes "Built by GitHub Actions (run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID, commit $GITHUB_SHA).
+
+          - CodePilotAI-arm32-debug.apk — signed debug build, install directly.
+          - CodePilotAI-arm32-release.apk — release build (R8), UNSIGNED until signing secrets are configured (see docs/GITHUB_ACTIONS_BUILD.md).
+
+          Both APKs: com.codepilot.ai v1.0.0, armeabi-v7a + arm64-v8a. On-device runtime unverified — see docs/BUILD_AND_INSTALL.md smoke checklist." \
+              "$DEBUG_APK" "$RELEASE_APK"
+          fi
+          gh release view "$TAG" --json url,tagName,assets --jq '{url, tag: .tagName, assets: [.assets[] | {name, size}]}'
+
+      # Surface the tail of every build log as a check annotation so failures
+      # are readable without downloading artifacts.
+      - name: Surface log tails as annotations
+        if: always()
+        run: |
+          esc() { perl -pe 's/%/%25/g; s/\r/%0D/g; s/\n/%0A/g'; }
+          # JUnit XML failure details (message + first stack lines).
+          python3 - << 'PYEOF'
+          import glob, xml.etree.ElementTree as ET
+          def esc(s): return s.replace('%','%25').replace('\r','%0D').replace('\n','%0A')
+          for f in sorted(glob.glob('app/build/test-results/testDebugUnitTest/*.xml')):
+              try: root = ET.parse(f).getroot()
+              except Exception: continue
+              for tc in root.iter('testcase'):
+                  for child in list(tc):
+                      if child.tag in ('failure','error'):
+                          name = f"{tc.get('classname','')}.{tc.get('name','')}"
+                          msg = (child.get('message') or '')[:300]
+                          body = (child.text or '').strip().splitlines()[:4]
+                          detail = msg + ' | ' + ' / '.join(x.strip() for x in body)
+                          print(f"::error title=JUnit failure {name}::{esc(detail[:900])}")
+          PYEOF
+          for f in logs/wrapper.log logs/unit-tests.log logs/build-debug.log logs/build-release.log logs/apk-verification.log; do
+            [ -f "$f" ] || continue
+            # Root-cause block first (Gradle prints it before any stacktrace).
+            if grep -q "What went wrong" "$f"; then
+              echo "::error title=$f root cause::$(grep -A14 "What went wrong" "$f" | head -16 | esc)"
+            fi
+            # Kotlin compiler errors (e: file:...:line:col message).
+            KERR="$(grep -E '^e: ' "$f" | head -40)"
+            if [ -n "$KERR" ]; then
+              echo "::error title=$f kotlin errors::$(printf '%s' "$KERR" | esc)"
+            fi
+            # Key signal lines (missing classes, failing tasks, lint, tests).
+            SIG="$(grep -E "Missing classes|Execution failed for task|error:|Lint found|FAILED|tests? (completed|failed)|Renamed APK" "$f" | head -14 | esc)"
+            if [ -n "$SIG" ]; then
+              echo "::warning title=$f signals::$(echo "$SIG" | esc)"
+            fi
+            echo "::warning title=$f (last 3000 chars)::$(tail -c 3000 "$f" | esc)"
+          done
+
+      # Honest gate: the job fails if tests failed or the debug APK did not
+      # build. Release failure is reported above but does not fail the job —
+      # the debug APK is the priority deliverable.
+      - name: Fail job if tests or debug build failed
+        if: always()
+        env:
+          TESTS_OUTCOME: ${{ steps.tests.outcome }}
+          DEBUG_OUTCOME: ${{ steps.debug.outcome }}
+          RELEASE_OUTCOME: ${{ steps.release.outcome }}
+        run: |
+          FAILED=0
+          if [ "$TESTS_OUTCOME" != "success" ]; then
+            echo "::error::Unit tests did not pass (outcome=$TESTS_OUTCOME). See logs/unit-tests.log."
+            FAILED=1
+          fi
+          if [ "$DEBUG_OUTCOME" != "success" ]; then
+            echo "::error::Debug build failed (outcome=$DEBUG_OUTCOME). See logs/build-debug.log."
+            FAILED=1
+          fi
+          if [ "$RELEASE_OUTCOME" != "success" ]; then
+            echo "::warning::Release build did not succeed (outcome=$RELEASE_OUTCOME) — debug APK delivery is unaffected. See logs/build-release.log."
+          fi
+          exit $FAILED

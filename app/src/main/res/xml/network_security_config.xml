@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Phase 4 security hardening.
+     Base: cleartext denied (HTTPS only for all provider/remote endpoints).
+     Exception: loopback hosts the app itself serves (127.0.0.1/localhost
+     preview server, and user-run MCP/OpenCode servers bound to this device).
+     LAN addresses (192.168.x.x etc.) are intentionally NOT whitelisted here:
+     the platform would otherwise allow plaintext credentials on a shared
+     network. Use HTTPS or an SSH tunnel for LAN services. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">localhost</domain>
+    </domain-config>
+</network-security-config>
