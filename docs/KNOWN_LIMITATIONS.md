@@ -16,8 +16,8 @@
   undo snapshots are full-text (vendor a delta undo if profiling demands).
 
 ## Features
-- SSH: password auth only; JSch 0.1.55 algorithm set (some modern servers will
-  reject); TOFU pinning (first-connect trust) with change warnings.
+- SSH: password auth only; JSch via the maintained mwiede fork (0.2.26);
+  TOFU pinning (first-connect trust) with change warnings.
 - Git: no force-push, no credential helper/SSH-key transport (HTTPS token only),
   no interactive rebase/conflict-resolution UI (conflicts surface as status text),
   clone/pull have no progress streaming.

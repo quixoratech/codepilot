@@ -141,8 +141,9 @@ jobs:
           set -uo pipefail
           mkdir -p logs
           ./gradlew :app:testDebugUnitTest --stacktrace 2>&1 | tee logs/unit-tests.log
-          echo "gradle exit: ${PIPESTATUS[0]}" | tee -a logs/unit-tests.log
-          exit "${PIPESTATUS[0]}"
+          GRADLE_EXIT=${PIPESTATUS[0]}
+          echo "gradle exit: $GRADLE_EXIT" | tee -a logs/unit-tests.log
+          exit "$GRADLE_EXIT"
 
       - name: Build debug APK
         id: debug
@@ -152,8 +153,9 @@ jobs:
           set -uo pipefail
           mkdir -p logs
           ./gradlew :app:assembleDebug --stacktrace 2>&1 | tee logs/build-debug.log
-          echo "gradle exit: ${PIPESTATUS[0]}" | tee -a logs/build-debug.log
-          exit "${PIPESTATUS[0]}"
+          GRADLE_EXIT=${PIPESTATUS[0]}
+          echo "gradle exit: $GRADLE_EXIT" | tee -a logs/build-debug.log
+          exit "$GRADLE_EXIT"
 
       - name: Build release APK (signed if secrets set, else unsigned)
         id: release
@@ -163,8 +165,9 @@ jobs:
           set -uo pipefail
           mkdir -p logs
           ./gradlew :app:assembleRelease --stacktrace 2>&1 | tee logs/build-release.log
-          echo "gradle exit: ${PIPESTATUS[0]}" | tee -a logs/build-release.log
-          exit "${PIPESTATUS[0]}"
+          GRADLE_EXIT=${PIPESTATUS[0]}
+          echo "gradle exit: $GRADLE_EXIT" | tee -a logs/build-release.log
+          exit "$GRADLE_EXIT"
 
       - name: Verify APK contents (aapt2 / apksigner / zip listing)
         if: always()

@@ -307,7 +307,7 @@ def check_phase3():
     for rel in expected:
         check(f"Phase 3 file exists: {rel}", (base / rel).exists())
     catalog = (ROOT / "gradle/libs.versions.toml").read_text(encoding="utf-8")
-    check("JSch dependency declared (pure-Java SSH)", "com.jcraft.jsch:jsch" in catalog)
+    check("JSch dependency declared (pure-Java SSH, mwiede fork)", "com.github.mwiede:jsch" in catalog)
     check("JGit dependency declared (pure-Java Git)", "org.eclipse.jgit:org.eclipse.jgit" in catalog)
     app_gradle = (ROOT / "app/build.gradle.kts").read_text(encoding="utf-8")
     check("core library desugaring enabled for JGit APIs", "isCoreLibraryDesugaringEnabled = true" in app_gradle)

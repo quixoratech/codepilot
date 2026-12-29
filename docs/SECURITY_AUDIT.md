@@ -66,8 +66,10 @@ runtime/pen-test evidence exists (no device/build in sandbox) — findings marke
    behaviour, R8 keep-rule sufficiency, and Compose runtime behaviour all need
    the first device pass. A mis-kept R8 rule could break serialization/room —
    smoke-test checklist in BUILD_AND_INSTALL.md.
-2. **JSch 0.1.55** is old: limited modern KEX/ciphers; servers requiring newer
-   algorithms will fail (surfaced honestly). Password-only auth in v1.
+2. **JSch**: the original `com.jcraft.jsch:jsch:0.1.55` was relocated on Maven
+   Central (no longer resolves — CI-proven) and superseded by the maintained
+   fork `com.github.mwiede:jsch:0.2.26` (same packages/API, modern algorithm
+   defaults). Password-only auth in v1.
 3. **Plugin trust model**: imported web plugins are sandboxed as above, but
    their JavaScript still runs with declared permissions (clipboard/project
    reads when granted). Permission review at enable-time is the control.
