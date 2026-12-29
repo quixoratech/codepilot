@@ -1,5 +1,7 @@
 package com.codepilot.ai.mcp
 
+import com.codepilot.ai.domain.mcp.McpClient
+import com.codepilot.ai.domain.mcp.McpProtocol
 import com.codepilot.ai.domain.provider.ProviderJson
 import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertEquals
@@ -9,7 +11,7 @@ import org.junit.Test
 class McpProtocolTest {
 
     private fun obj(json: String): JsonObject =
-        ProviderJson.parseToJsonElement(json) as JsonObject
+        ProviderJson.lenient.parseToJsonElement(json) as JsonObject
 
     @Test
     fun parseToolsList() {

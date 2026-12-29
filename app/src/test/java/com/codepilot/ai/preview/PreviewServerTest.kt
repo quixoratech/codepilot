@@ -1,5 +1,6 @@
 package com.codepilot.ai.preview
 
+import com.codepilot.ai.domain.preview.PreviewServer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -70,7 +71,7 @@ class PreviewServerTest {
             server.start(root)
             fail("start() should reject a project without index.html")
         } catch (e: IllegalArgumentException) {
-            assertTrue(e.message!!.contains("index.html"), e.message!!)
+            assertTrue(e.message!!, e.message!!.contains("index.html"))
         } finally {
             server.stop()
         }

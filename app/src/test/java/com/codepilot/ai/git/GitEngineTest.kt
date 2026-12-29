@@ -67,7 +67,7 @@ class GitEngineTest {
             engine.commit(root, "oops", "T", "t@e.c")
             fail("commit should refuse .env")
         } catch (e: GitEngine.GitException) {
-            assertTrue(e.message!!.contains("secret"), e.message!!)
+            assertTrue(e.message!!, e.message!!.contains("secret"))
         }
     }
 
