@@ -74,16 +74,39 @@ jobs:
 
       - name: Generate Gradle wrapper if missing (Gradle 8.9)
         run: |
-          set -euo pipefail
-          if [ ! -f gradlew ] || [ ! -f gradle/wrapper/gradle-wrapper.jar ]; then
-            echo "Wrapper incomplete — generating with Gradle 8.9 ..."
-            gradle wrapper --gradle-version 8.9 --distribution-type bin
-          else
-            echo "Wrapper already present, keeping as-is."
+          set -uo pipefail
+          mkdir -p logs
+          esc() { sed 's/%/%25/g; s/\r/%0D/g; s/\n/%0A/g'; }
+          {
+            echo "== diagnostics =="
+            echo "java: $(java -version 2>&1 | head -1)"
+            echo "JAVA_HOME=${JAVA_HOME:-<unset>}"
+            echo "gradle on PATH: $(command -v gradle || echo NOT_FOUND)"
+            ls -la gradlew gradle/wrapper/ 2>&1 || true
+          } 2>&1 | tee logs/wrapper.log
+          GRADLE_BIN="$(command -v gradle || true)"
+          if [ -z "$GRADLE_BIN" ]; then
+            echo "gradle not on PATH — downloading Gradle 8.9 directly" | tee -a logs/wrapper.log
+            curl -sL -o /tmp/gradle-8.9-bin.zip https://services.gradle.org/distributions/gradle-8.9-bin.zip
+            unzip -q /tmp/gradle-8.9-bin.zip -d /tmp
+            GRADLE_BIN=/tmp/gradle-8.9/bin/gradle
           fi
-          chmod +x gradlew
-          ls -la gradlew gradlew.bat gradle/wrapper/
-          ./gradlew --version
+          "$GRADLE_BIN" --version 2>&1 | tee -a logs/wrapper.log
+          if [ ! -f gradle/wrapper/gradle-wrapper.jar ]; then
+            echo "Wrapper jar missing — generating with Gradle 8.9 ..." | tee -a logs/wrapper.log
+            "$GRADLE_BIN" wrapper --gradle-version 8.9 --distribution-type bin 2>&1 | tee -a logs/wrapper.log
+            WRAPPER_EXIT=${PIPESTATUS[0]}
+          else
+            echo "Wrapper jar present, keeping as-is." | tee -a logs/wrapper.log
+            WRAPPER_EXIT=0
+          fi
+          chmod +x gradlew 2>/dev/null || true
+          ls -la gradlew gradlew.bat gradle/wrapper/ 2>&1 | tee -a logs/wrapper.log
+          ./gradlew --version 2>&1 | tee -a logs/wrapper.log || true
+          if [ "$WRAPPER_EXIT" -ne 0 ]; then
+            echo "::error title=Gradle wrapper generation failed::$(tail -c 3500 logs/wrapper.log | esc)"
+            exit "$WRAPPER_EXIT"
+          fi
 
       - name: Prepare release signing (only if secrets are configured)
         env:
@@ -248,6 +271,17 @@ jobs:
             echo "Full details in logs/apk-verification.log (build-logs artifact)."
           } >> "$GITHUB_STEP_SUMMARY"
           cat "$GITHUB_STEP_SUMMARY"
+
+      # Surface the tail of every build log as a check annotation so failures
+      # are readable without downloading artifacts.
+      - name: Surface log tails as annotations
+        if: always()
+        run: |
+          esc() { sed 's/%/%25/g; s/\r/%0D/g; s/\n/%0A/g'; }
+          for f in logs/wrapper.log logs/unit-tests.log logs/build-debug.log logs/build-release.log; do
+            [ -f "$f" ] || continue
+            echo "::warning title=$f (last 3500 chars)::$(tail -c 3500 "$f" | esc)"
+          done
 
       # Honest gate: the job fails if tests failed or the debug APK did not
       # build. Release failure is reported above but does not fail the job —
