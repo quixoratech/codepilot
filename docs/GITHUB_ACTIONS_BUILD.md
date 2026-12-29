@@ -12,15 +12,22 @@ artifact uploads. Full logs are preserved as the `CodePilotAI-build-logs`
 artifact and as check annotations on the run page.
 
 ## Downloading the APKs (no PC needed)
-1. Open the latest green run: https://github.com/quixoratech/codepilot/actions
-   (the successful verification run: https://github.com/quixoratech/codepilot/actions/runs/52548421885).
-2. Scroll to **Artifacts** at the bottom of the run page.
-3. Download `CodePilotAI-debug-apk` (signed debug APK, installable as-is) or
-   `CodePilotAI-release-apk` (unsigned release APK — needs signing, see below).
-   Artifacts are kept for 30 days per run.
-4. Transfer the `.apk` to your Android 14 phone (USB, chat/mediasoup transfer,
-   hotspot file share, etc.), open it, and allow "Install unknown apps" for
-   your file manager/browser when prompted.
+**Recommended — direct APK files (no unzip step):** every successful build on
+`main`/the dev branch also publishes the APKs as assets on the rolling
+prerelease **v1.0.0**:
+- Release page: https://github.com/quixoratech/codepilot/releases/tag/v1.0.0
+- Debug APK (signed, installable as-is):
+  https://github.com/quixoratech/codepilot/releases/download/v1.0.0/CodePilotAI-arm32-debug.apk
+- Release APK (unsigned — needs signing, see below):
+  https://github.com/quixoratech/codepilot/releases/download/v1.0.0/CodePilotAI-arm32-release.apk
+
+Tap the debug link on your phone → the `.apk` downloads → tap it → allow
+"Install unknown apps" for your browser/file manager when prompted → Install.
+
+(Alternative: each run also uploads `CodePilotAI-debug-apk` /
+`CodePilotAI-release-apk` ZIP artifacts — kept 30 days — but some phone file
+managers report "Data error" extracting GitHub's ZIP64 artifact archives even
+when the download is complete; the Release assets above avoid zips entirely.)
 
 ## Latest verified results (run 52548421885, commit a8fb0a6)
 - **Unit tests: 80/80 passed** (`:app:testDebugUnitTest`).
