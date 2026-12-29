@@ -50,16 +50,20 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK (cmdline tools)
-        uses: android-actions/setup-android@v3
-
+      # GitHub ubuntu runners ship a preinstalled Android SDK at
+      # $ANDROID_HOME (/usr/local/lib/android/sdk) with cmdline-tools.
+      # (android-actions/setup-android@v3 failed on the runner image in run
+      # 52536278055, so we drive sdkmanager directly — deterministic.)
       - name: Install Android SDK platform 35 + build-tools 35
         run: |
           set -euo pipefail
-          SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          echo "ANDROID_HOME=${ANDROID_HOME:-<unset>}"
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER="$(find "$SDK_ROOT" -name sdkmanager -type f | sort | tail -1)"
+          echo "sdkmanager: $SDKMANAGER"
+          "$SDKMANAGER" --version
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
           "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" "platform-tools"
-          echo "ANDROID_HOME=$ANDROID_HOME"
           "$SDKMANAGER" --list_installed | grep -E "platforms;android-35|build-tools;35" || true
 
       - name: Set up Gradle 8.9 (with dependency caching)
