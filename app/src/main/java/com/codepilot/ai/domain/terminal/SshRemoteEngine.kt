@@ -6,6 +6,7 @@ import com.jcraft.jsch.HostKeyRepository
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.JSchException
 import com.jcraft.jsch.Session
+import com.jcraft.jsch.UserInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
@@ -53,51 +54,75 @@ class TofuHostKeyRepository(private val file: File) : HostKeyRepository {
 
     override fun getKnownHostsRepositoryID(): String = "codepilot-tofu:${file.name}"
 
+    private fun nameToTypeInt(name: String): Int = when (name) {
+        "ssh-dss" -> HostKey.SSHDSS
+        "ssh-rsa" -> HostKey.SSHRSA
+        "ecdsa-sha2-nistp256" -> HostKey.ECDSA256
+        "ecdsa-sha2-nistp384" -> HostKey.ECDSA384
+        "ecdsa-sha2-nistp521" -> HostKey.ECDSA521
+        "ssh-ed25519" -> HostKey.ED25519
+        "ssh-ed448" -> HostKey.ED448
+        else -> HostKey.GUESS
+    }
+
+    private fun Entry.toHostKey(): HostKey =
+        HostKey(host, nameToTypeInt(type), Base64.getDecoder().decode(keyBase64))
+
     override fun getHostKey(): Array<HostKey> =
-        entries().map { HostKey(it.host, it.port, it.type, Base64.getDecoder().decode(it.keyBase64)) }.toTypedArray()
+        entries().map { it.toHostKey() }.toTypedArray()
 
-    override fun getHostKey(host: String, port: Int): Array<HostKey> =
-        entries().filter { it.host.equals(host, ignoreCase = true) && it.port == port }
-            .map { HostKey(it.host, it.port, it.type, Base64.getDecoder().decode(it.keyBase64)) }.toTypedArray()
+    override fun getHostKey(host: String, type: String): Array<HostKey> =
+        entries().filter { it.host.equals(host, ignoreCase = true) && it.type == type }
+            .map { it.toHostKey() }.toTypedArray()
 
-    /** 0 = OK, 1 = unknown (warn/accept-and-pin when checking is off), 2 = REJECT (changed key). */
-    override fun check(host: String, port: Int, key: ByteArray): Int {
-        val enabled = entries().filter { it.host.equals(host, ignoreCase = true) && it.port == port }
-        if (enabled.isEmpty()) return 1
+    /** 0 = OK, 1 = unknown (accept-and-pin under StrictHostKeyChecking=no), 2 = REJECT (changed key). */
+    override fun check(host: String, key: ByteArray): Int {
+        val forHost = entries().filter { it.host.equals(host, ignoreCase = true) }
+        if (forHost.isEmpty()) return 1
         val incoming = Base64.getEncoder().encodeToString(key)
-        return if (enabled.any { it.keyBase64 == incoming }) 0 else 2
+        return if (forHost.any { it.keyBase64 == incoming }) 0 else 2
     }
 
-    override fun add(host: String, port: Int, type: String, key: ByteArray) {
+    override fun add(hostkey: HostKey, ui: UserInfo?) {
         val list = entries()
-        list.removeAll { it.host.equals(host, ignoreCase = true) && it.port == port && it.type == type }
-        list.add(Entry(host, port, type, Base64.getEncoder().encodeToString(key)))
+        list.removeAll { it.host.equals(hostkey.host, ignoreCase = true) && it.type == hostkey.type }
+        // JSch host identity is port-less; the port field is retained (always
+        // 22) only for on-disk format compatibility.
+        list.add(Entry(hostkey.host, 22, hostkey.type, Base64.getEncoder().encodeToString(hostkey.key)))
         persist(list)
     }
 
-    override fun remove(host: String, port: Int, type: String) {
+    override fun remove(host: String, type: String) {
         val list = entries()
-        list.removeAll { it.host.equals(host, ignoreCase = true) && it.port == port && it.type == type }
+        list.removeAll { it.host.equals(host, ignoreCase = true) && it.type == type }
         persist(list)
     }
 
-    override fun remove(host: String, port: Int): Boolean {
+    override fun remove(host: String, type: String, key: ByteArray) {
+        val incoming = Base64.getEncoder().encodeToString(key)
         val list = entries()
-        val before = list.size
-        list.removeAll { it.host.equals(host, ignoreCase = true) && it.port == port }
-        if (list.size != before) persist(list)
-        return list.size != before
+        list.removeAll {
+            it.host.equals(host, ignoreCase = true) && it.type == type && it.keyBase64 == incoming
+        }
+        persist(list)
     }
 
     fun fingerprintFor(host: String, port: Int): String? {
-        val entry = entries().firstOrNull { it.host.equals(host, ignoreCase = true) && it.port == port }
+        val entry = entries().firstOrNull { it.host.equals(host, ignoreCase = true) }
             ?: return null
         val keyBytes = Base64.getDecoder().decode(entry.keyBase64)
         val digest = MessageDigest.getInstance("SHA-256").digest(keyBytes)
         return "SHA256:" + Base64.getEncoder().withoutPadding().encodeToString(digest)
     }
 
-    fun forget(host: String, port: Int): Boolean = remove(host, port)
+    /** Forget all pins for a host (port kept for call-site compatibility; JSch identity is port-less). */
+    fun forget(host: String, port: Int): Boolean {
+        val list = entries()
+        val before = list.size
+        list.removeAll { it.host.equals(host, ignoreCase = true) }
+        if (list.size != before) persist(list)
+        return list.size != before
+    }
 }
 
 /**
