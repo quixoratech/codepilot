@@ -39,6 +39,8 @@ jobs:
     name: Build, test & verify APKs
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    permissions:
+      contents: write
 
     steps:
       - name: Check out repository
@@ -278,6 +280,43 @@ jobs:
             echo "Full details in logs/apk-verification.log (build-logs artifact)."
           } >> "$GITHUB_STEP_SUMMARY"
           cat "$GITHUB_STEP_SUMMARY"
+
+      # Publish the APKs as GitHub Release assets (direct .apk downloads —
+      # no zip extraction needed on the phone). Rolling prerelease tag
+      # v1.0.0: created on first successful build, assets replaced (--clobber)
+      # on subsequent runs. Runs only on push events when tests+debug+release
+      # all succeeded, so releases always correspond to verified builds.
+      - name: Publish APKs to GitHub Release (direct downloads)
+        if: >-
+          always() && github.event_name == 'push' &&
+          steps.tests.outcome == 'success' && steps.debug.outcome == 'success' &&
+          steps.release.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -uo pipefail
+          TAG="v1.0.0"
+          DEBUG_APK="app/build/outputs/apk/debug/CodePilotAI-arm32-debug.apk"
+          RELEASE_APK="app/build/outputs/apk/release/CodePilotAI-arm32-release.apk"
+          ls -la "$DEBUG_APK" "$RELEASE_APK"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG exists — replacing APK assets."
+            gh release upload "$TAG" "$DEBUG_APK" "$RELEASE_APK" --clobber
+          else
+            echo "Creating release $TAG."
+            gh release create "$TAG" \
+              --target "$GITHUB_SHA" \
+              --prerelease \
+              --title "CodePilot AI v1.0.0 (CI build)" \
+              --notes "Built by GitHub Actions (run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID, commit $GITHUB_SHA).
+
+          - CodePilotAI-arm32-debug.apk — signed debug build, install directly.
+          - CodePilotAI-arm32-release.apk — release build (R8), UNSIGNED until signing secrets are configured (see docs/GITHUB_ACTIONS_BUILD.md).
+
+          Both APKs: com.codepilot.ai v1.0.0, armeabi-v7a + arm64-v8a. On-device runtime unverified — see docs/BUILD_AND_INSTALL.md smoke checklist." \
+              "$DEBUG_APK" "$RELEASE_APK"
+          fi
+          gh release view "$TAG" --json url,tagName,assets --jq '{url, tag: .tagName, assets: [.assets[] | {name, size}]}'
 
       # Surface the tail of every build log as a check annotation so failures
       # are readable without downloading artifacts.
