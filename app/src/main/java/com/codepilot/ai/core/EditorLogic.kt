@@ -34,6 +34,23 @@ object EditorLogic {
         // Backspace between a pair: old "(|)" -> new "()" via deleting ')' or '('.
         if (insertedText.isEmpty() && newText.length == oldText.length - 1) {
             val cursor = newCursor.coerceIn(0, newText.length)
+            // Deleting one half of an EMPTY pair removes the other half too
+            // (e.g. "()" with cursor inside, backspace/delete -> "").
+            val deletedChar = oldText.getOrNull(at)
+            if (deletedChar != null) {
+                val openerBefore = oldText.getOrNull(at - 1)
+                val closerAfter = oldText.getOrNull(at + 1)
+                if (openerBefore != null && OPEN_TO_CLOSE[openerBefore] == deletedChar) {
+                    return EditResult(newText.removeRange(at - 1, at), at - 1)
+                }
+                if (closerAfter != null && OPEN_TO_CLOSE[deletedChar] == closerAfter) {
+                    return EditResult(newText.removeRange(at, at + 1), at)
+                }
+                if (deletedChar in QUOTES && (openerBefore == deletedChar || closerAfter == deletedChar)) {
+                    val partnerIndex = if (openerBefore == deletedChar) at - 1 else at
+                    return EditResult(newText.removeRange(partnerIndex, partnerIndex + 1), partnerIndex)
+                }
+            }
             val before = newText.getOrNull(cursor - 1)
             val after = newText.getOrNull(cursor)
             if (before != null && after != null && OPEN_TO_CLOSE[before] == after) {

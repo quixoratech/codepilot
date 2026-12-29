@@ -285,6 +285,22 @@ jobs:
         if: always()
         run: |
           esc() { perl -pe 's/%/%25/g; s/\r/%0D/g; s/\n/%0A/g'; }
+          # JUnit XML failure details (message + first stack lines).
+          python3 - << 'PYEOF'
+          import glob, xml.etree.ElementTree as ET
+          def esc(s): return s.replace('%','%25').replace('\r','%0D').replace('\n','%0A')
+          for f in sorted(glob.glob('app/build/test-results/testDebugUnitTest/*.xml')):
+              try: root = ET.parse(f).getroot()
+              except Exception: continue
+              for tc in root.iter('testcase'):
+                  for child in list(tc):
+                      if child.tag in ('failure','error'):
+                          name = f"{tc.get('classname','')}.{tc.get('name','')}"
+                          msg = (child.get('message') or '')[:300]
+                          body = (child.text or '').strip().splitlines()[:4]
+                          detail = msg + ' | ' + ' / '.join(x.strip() for x in body)
+                          print(f"::error title=JUnit failure {name}::{esc(detail[:900])}")
+          PYEOF
           for f in logs/wrapper.log logs/unit-tests.log logs/build-debug.log logs/build-release.log logs/apk-verification.log; do
             [ -f "$f" ] || continue
             # Root-cause block first (Gradle prints it before any stacktrace).
