@@ -97,21 +97,32 @@ android {
 }
 
 // Stable artifact names (Phase 4): CodePilotAI-arm32-release.apk /
-// CodePilotAI-arm32-debug.apk. The APK is a universal build whose ABI filters
-// are armeabi-v7a-primary; all bundled deps are pure JVM (no .so of our own),
-// so the arm32 artifact runs on the 32-bit-userspace target device.
-androidComponents {
-    onVariants { variant ->
-        val outName = when (variant.buildType) {
-            "release" -> "CodePilotAI-arm32-release.apk"
-            "debug" -> "CodePilotAI-arm32-debug.apk"
-            else -> null
-        }
-        if (outName != null) {
-            variant.outputs.forEach { output ->
-                (output as com.android.build.api.variant.ApkVariantOutput).outputFileName.set(outName)
+// CodePilotAI-arm32-debug.apk. Implemented as a finalize task after assembly
+// (CI run 52538335308 proved the AGP 8.7 variant-output API types are not
+// usable from the Kotlin DSL script classpath here). The APK is a universal
+// build whose ABI filters are armeabi-v7a-primary; all bundled deps are pure
+// JVM (no .so of our own), so the arm32 artifact runs on 32-bit userspace.
+val renameApkOutputs by tasks.registering {
+    doLast {
+        val mappings = listOf(
+            "debug/app-debug.apk" to "debug/CodePilotAI-arm32-debug.apk",
+            "release/app-release.apk" to "release/CodePilotAI-arm32-release.apk",
+            "release/app-release-unsigned.apk" to "release/CodePilotAI-arm32-release.apk"
+        )
+        mappings.forEach { (from, to) ->
+            val src = layout.buildDirectory.file("outputs/apk/$from").get().asFile
+            val dst = layout.buildDirectory.file("outputs/apk/$to").get().asFile
+            if (src.exists() && src.canonicalPath != dst.canonicalPath) {
+                src.copyTo(dst, overwrite = true)
+                src.delete()
+                logger.lifecycle("Renamed APK: ${src.name} -> ${dst.name}")
             }
         }
+    }
+}
+tasks.configureEach {
+    if (name == "assembleDebug" || name == "assembleRelease") {
+        finalizedBy(renameApkOutputs)
     }
 }
 
