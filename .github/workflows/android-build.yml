@@ -74,9 +74,10 @@ jobs:
 
       - name: Generate Gradle wrapper if missing (Gradle 8.9)
         run: |
+          set +e
           set -uo pipefail
           mkdir -p logs
-          esc() { sed 's/%/%25/g; s/\r/%0D/g; s/\n/%0A/g'; }
+          esc() { perl -pe 's/%/%25/g; s/\r/%0D/g; s/\n/%0A/g'; }
           {
             echo "== diagnostics =="
             echo "java: $(java -version 2>&1 | head -1)"
@@ -136,6 +137,7 @@ jobs:
         id: tests
         continue-on-error: true
         run: |
+          set +e
           set -uo pipefail
           mkdir -p logs
           ./gradlew :app:testDebugUnitTest --stacktrace 2>&1 | tee logs/unit-tests.log
@@ -146,6 +148,7 @@ jobs:
         id: debug
         continue-on-error: true
         run: |
+          set +e
           set -uo pipefail
           mkdir -p logs
           ./gradlew :app:assembleDebug --stacktrace 2>&1 | tee logs/build-debug.log
@@ -156,6 +159,7 @@ jobs:
         id: release
         continue-on-error: true
         run: |
+          set +e
           set -uo pipefail
           mkdir -p logs
           ./gradlew :app:assembleRelease --stacktrace 2>&1 | tee logs/build-release.log
@@ -277,7 +281,7 @@ jobs:
       - name: Surface log tails as annotations
         if: always()
         run: |
-          esc() { sed 's/%/%25/g; s/\r/%0D/g; s/\n/%0A/g'; }
+          esc() { perl -pe 's/%/%25/g; s/\r/%0D/g; s/\n/%0A/g'; }
           for f in logs/wrapper.log logs/unit-tests.log logs/build-debug.log logs/build-release.log; do
             [ -f "$f" ] || continue
             echo "::warning title=$f (last 3500 chars)::$(tail -c 3500 "$f" | esc)"
