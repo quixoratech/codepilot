@@ -28,6 +28,23 @@ object SyntaxHighlighter {
     val FUNCTION = Color(0xFF82AAFF)
     val BASE = Color(0xFFECE7FF)
 
+    /**
+     * Colour palette for the editor surfaces (Phase 3). [COSMIC] is the default
+     * Deep Cosmic dark palette; [LIGHT] backs the optional light editor theme.
+     * The convenience constants above remain the COSMIC values.
+     */
+    data class EditorPalette(
+        val base: Color, val keyword: Color, val string: Color, val comment: Color,
+        val number: Color, val type: Color, val function: Color
+    )
+
+    val COSMIC = EditorPalette(BASE, KEYWORD, STRING, COMMENT, NUMBER, TYPE, FUNCTION)
+    val LIGHT = EditorPalette(
+        base = Color(0xFF1F2430), keyword = Color(0xFF7B1FA2), string = Color(0xFF2E7D32),
+        comment = Color(0xFF6B7280), number = Color(0xFFC2410C), type = Color(0xFF0369A1),
+        function = Color(0xFF1D4ED8)
+    )
+
     private val KEYWORDS = mapOf(
         "kotlin" to setOf("fun", "val", "var", "class", "object", "interface", "package", "import", "return", "if", "else", "when", "for", "while", "try", "catch", "throw", "null", "true", "false", "this", "super", "data", "sealed", "override", "private", "public", "internal", "companion", "init", "lambda"),
         "java" to setOf("class", "interface", "public", "private", "protected", "static", "final", "void", "int", "long", "boolean", "return", "if", "else", "for", "while", "try", "catch", "throw", "new", "this", "super", "null", "true", "false", "extends", "implements", "package", "import"),
@@ -37,16 +54,16 @@ object SyntaxHighlighter {
         "html" to setOf("div", "span", "script", "style")
     )
 
-    fun visualTransformationFor(fileName: String): VisualTransformation {
+    fun visualTransformationFor(fileName: String, palette: EditorPalette = COSMIC): VisualTransformation {
         val extension = PathSafety.extensionOf(fileName)
         return object : VisualTransformation {
             override fun filter(text: AnnotatedString): TransformedText {
-                return TransformedText(highlight(text.text, extension), OffsetMapping.Identity)
+                return TransformedText(highlight(text.text, extension, palette), OffsetMapping.Identity)
             }
         }
     }
 
-    fun highlight(text: String, extension: String): AnnotatedString {
+    fun highlight(text: String, extension: String, palette: EditorPalette = COSMIC): AnnotatedString {
         if (text.isEmpty()) return AnnotatedString(text)
         val language = languageGroup(extension)
         val builder = AnnotatedString.Builder(text)
@@ -63,37 +80,49 @@ object SyntaxHighlighter {
 
         when (language) {
             "python" -> {
-                addMatches(Regex("#.*"), SpanStyle(color = COMMENT, fontStyle = FontStyle.Italic))
-                addMatches(Regex("\"\"\"[\\s\\S]*?\"\"\"|'''[\\s\\S]*?'''|\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'"), SpanStyle(color = STRING))
+                addMatches(Regex("#.*"), SpanStyle(color = palette.comment, fontStyle = FontStyle.Italic))
+                addMatches(Regex("\"\"\"[\\s\\S]*?\"\"\"|'''[\\s\\S]*?'''|\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'"), SpanStyle(color = palette.string))
             }
             "html" -> {
-                addMatches(Regex("<!--[\\s\\S]*?-->"), SpanStyle(color = COMMENT, fontStyle = FontStyle.Italic))
-                addMatches(Regex("\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'"), SpanStyle(color = STRING))
-                addMatches(Regex("</?[a-zA-Z][a-zA-Z0-9-]*"), SpanStyle(color = FUNCTION, fontWeight = FontWeight.Bold))
+                addMatches(Regex("<!--[\\s\\S]*?-->"), SpanStyle(color = palette.comment, fontStyle = FontStyle.Italic))
+                addMatches(Regex("\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'"), SpanStyle(color = palette.string))
+                addMatches(Regex("</?[a-zA-Z][a-zA-Z0-9-]*"), SpanStyle(color = palette.function, fontWeight = FontWeight.Bold))
             }
             "css" -> {
-                addMatches(Regex("/\\*[\\s\\S]*?\\*/"), SpanStyle(color = COMMENT, fontStyle = FontStyle.Italic))
-                addMatches(Regex("\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'"), SpanStyle(color = STRING))
-                addMatches(Regex("[#.][a-zA-Z_][\\w-]*"), SpanStyle(color = TYPE))
-                addMatches(Regex("[a-zA-Z-]+(?=\\s*:)"), SpanStyle(color = FUNCTION))
+                addMatches(Regex("/\\*[\\s\\S]*?\\*/"), SpanStyle(color = palette.comment, fontStyle = FontStyle.Italic))
+                addMatches(Regex("\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'"), SpanStyle(color = palette.string))
+                addMatches(Regex("[#.][a-zA-Z_][\\w-]*"), SpanStyle(color = palette.type))
+                addMatches(Regex("[a-zA-Z-]+(?=\\s*:)"), SpanStyle(color = palette.function))
+            }
+            "json" -> {
+                addMatches(Regex("\"(?:\\\\.|[^\"\\\\])*\"(?=\\s*:)"), SpanStyle(color = palette.function))
+                addMatches(Regex("\"(?:\\\\.|[^\"\\\\])*\""), SpanStyle(color = palette.string))
+            }
+            "md" -> {
+                addMatches(Regex("^#{1,6} .*", setOf(RegexOption.MULTILINE)), SpanStyle(color = palette.function, fontWeight = FontWeight.Bold))
+                addMatches(Regex("`[^`]*`"), SpanStyle(color = palette.string))
+            }
+            "shell" -> {
+                addMatches(Regex("#.*"), SpanStyle(color = palette.comment, fontStyle = FontStyle.Italic))
+                addMatches(Regex("\"(?:\\\\.|[^\"\\\\])*\"|\'(?:\\\\.|[^\'\\\\])*\'"), SpanStyle(color = palette.string))
             }
             else -> { // kotlin / java / js / ts and generic text
-                addMatches(Regex("//.*"), SpanStyle(color = COMMENT, fontStyle = FontStyle.Italic))
-                addMatches(Regex("/\\*[\\s\\S]*?\\*/"), SpanStyle(color = COMMENT, fontStyle = FontStyle.Italic))
-                addMatches(Regex("\"\"\"[\\s\\S]*?\"\"\"|\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'"), SpanStyle(color = STRING))
+                addMatches(Regex("//.*"), SpanStyle(color = palette.comment, fontStyle = FontStyle.Italic))
+                addMatches(Regex("/\\*[\\s\\S]*?\\*/"), SpanStyle(color = palette.comment, fontStyle = FontStyle.Italic))
+                addMatches(Regex("\"\"\"[\\s\\S]*?\"\"\"|\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'"), SpanStyle(color = palette.string))
             }
         }
 
-        addMatches(Regex("\\b\\d+(?:\\.\\d+)?\\b"), SpanStyle(color = NUMBER))
+        addMatches(Regex("\\b\\d+(?:\\.\\d+)?\\b"), SpanStyle(color = palette.number))
 
         val keywords = KEYWORDS[language].orEmpty()
         if (keywords.isNotEmpty()) {
             val pattern = keywords.joinToString("|") { Regex.escape(it) }
-            addMatches(Regex("\\b(?:$pattern)\\b"), SpanStyle(color = KEYWORD, fontWeight = FontWeight.Bold))
+            addMatches(Regex("\\b(?:$pattern)\\b"), SpanStyle(color = palette.keyword, fontWeight = FontWeight.Bold))
         }
         if (language == "kotlin" || language == "java" || language == "js") {
-            addMatches(Regex("\\b[A-Z][A-Za-z0-9_]*\\b"), SpanStyle(color = TYPE))
-            addMatches(Regex("\\b[a-zA-Z_][A-Za-z0-9_]*(?=\\()"), SpanStyle(color = FUNCTION))
+            addMatches(Regex("\\b[A-Z][A-Za-z0-9_]*\\b"), SpanStyle(color = palette.type))
+            addMatches(Regex("\\b[a-zA-Z_][A-Za-z0-9_]*(?=\\()"), SpanStyle(color = palette.function))
         }
 
         spans.sortBy { it.start }
@@ -118,6 +147,9 @@ object SyntaxHighlighter {
         "py" -> "python"
         "html", "htm", "xml" -> "html"
         "css", "scss" -> "css"
+        "json" -> "json"
+        "md", "markdown" -> "md"
+        "sh", "bash" -> "shell"
         else -> "kotlin"
     }
 }

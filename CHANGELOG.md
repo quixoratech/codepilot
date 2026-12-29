@@ -2,6 +2,40 @@
 
 All notable changes to CodePilot AI are documented here.
 
+## [0.3.0] — unreleased — Phase 3 advanced IDE features
+
+### Added
+
+- **Editor pro features** (`core/EditorLogic.kt`): smart typing (auto-close,
+  type-over, Enter indent, pair expansion), bracket-match readout, code folding
+  with offset mapping, diagnostics, find next/previous/replace + project-wide
+  search UI, font-size + light/dark editor themes, autosave modes, strict
+  UTF-8 errors, explorer move. Two latent Phase 1/2 compile errors fixed
+  (missing `agentRunDao()` accessor; missing `Button` import).
+- **Terminal**: local cwd-aware restricted interpreter (echo/wc/head/tail/mkdir/
+  touch/cp/mv/`rm --confirm`, git subcommands via JGit; python/node honestly
+  unavailable) and remote SSH mode (JSch, TOFU host-key pinning, streaming,
+  Stop, Keystore password, remote-preview forwarding).
+- **Git tab** (JGit): init/clone/status/diffs/stage/unstage/commit (pre-commit
+  preview + secret-file refusal), branches, history, fetch/pull/push with
+  confirmations, conflict guidance. Token encrypted, never logged/displayed.
+- **Browser + preview**: tabs, back/forward/reload/home, error page, certificate
+  refusal, external-open; loopback Kotlin preview server with start/stop/errors.
+- **MCP**: Streamable-HTTP client (initialize/tools-list/tools-call/ping),
+  Room-stored server configs, diagnostics, mandatory two-step call confirmation.
+  Stdio transport explicitly unsupported (documented).
+- **Plugins/mini-apps**: local catalog, manifest validation, permission-gated
+  sandboxed WebView bridge; built-in JSON Tool, Regex Tester, Text Tools.
+- **Tests**: 34 new unit tests written (editor logic, shell sessions, preview
+  server, MCP parsing, plugin manifests/policy, JGit engine incl. secret guard)
+  — **written, not run** (no JDK in sandbox). Static verification: 544 PASS.
+
+### Not yet done / not tested
+
+- No APK built, nothing compiled, no live SSH/Git-host/MCP interactions
+  (see `docs/PHASE3_TEST_REPORT.md`). JGit-on-Android behaviour is the top
+  first-build risk. Phase 4 not started.
+
 ## [0.2.0] — unreleased — Phase 2 autonomous agent engine
 
 ### Added

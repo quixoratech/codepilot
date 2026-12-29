@@ -92,6 +92,21 @@ interface EditorTabDao {
 }
 
 @Dao
+interface McpServerDao {
+    @Query("SELECT * FROM mcp_servers ORDER BY createdAt ASC")
+    fun observeAll(): Flow<List<McpServerEntity>>
+
+    @Query("SELECT * FROM mcp_servers WHERE id = :id")
+    suspend fun getById(id: String): McpServerEntity?
+
+    @Upsert
+    suspend fun upsert(server: McpServerEntity)
+
+    @Query("DELETE FROM mcp_servers WHERE id = :id")
+    suspend fun deleteById(id: String)
+}
+
+@Dao
 interface AgentRunDao {
     @Query("SELECT * FROM agent_runs ORDER BY startedAt DESC LIMIT 50")
     fun observeRecent(): Flow<List<AgentRunEntity>>

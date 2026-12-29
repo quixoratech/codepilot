@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Person
@@ -37,11 +38,12 @@ import com.codepilot.ai.ui.screens.AgentScreen
 import com.codepilot.ai.ui.screens.DashboardScreen
 import com.codepilot.ai.ui.screens.ProjectsScreen
 import com.codepilot.ai.ui.screens.SettingsScreen
+import com.codepilot.ai.ui.screens.ToolsScreen
 import com.codepilot.ai.ui.screens.WorkspaceScreen
 import com.codepilot.ai.ui.theme.CodePilotTheme
 import com.codepilot.ai.ui.viewmodel.CodePilotViewModel
 
-private enum class Screen { Dashboard, Projects, Workspace, Agent, Settings }
+private enum class Screen { Dashboard, Projects, Workspace, Agent, Tools, Settings }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -51,6 +53,7 @@ fun CodePilotApp(container: AppContainer) {
     )
     val state by viewModel.state.collectAsStateWithLifecycle()
     var screen by remember { mutableStateOf(Screen.Dashboard) }
+    var toolsSection by remember { mutableStateOf<String?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
 
@@ -89,6 +92,7 @@ fun CodePilotApp(container: AppContainer) {
                                     Screen.Dashboard -> "CodePilot AI"
                                     Screen.Projects -> "Projects"
                                     Screen.Agent -> "Agent"
+                                    Screen.Tools -> "Tools"
                                     Screen.Settings -> "Settings"
                                     Screen.Workspace -> "Workspace"
                                 }
@@ -119,10 +123,10 @@ fun CodePilotApp(container: AppContainer) {
                             label = { Text("Agent") }
                         )
                         NavigationBarItem(
-                            selected = screen == Screen.Settings,
-                            onClick = { screen = Screen.Settings },
-                            icon = { Icon(Icons.Filled.Settings, contentDescription = "Settings") },
-                            label = { Text("Settings") }
+                            selected = screen == Screen.Tools,
+                            onClick = { screen = Screen.Tools },
+                            icon = { Icon(Icons.Filled.Build, contentDescription = "Tools") },
+                            label = { Text("Tools") }
                         )
                     }
                 }
@@ -135,7 +139,7 @@ fun CodePilotApp(container: AppContainer) {
                     .padding(padding)
             ) {
                 when {
-                    state.isLoading && state.projects.isEmpty() && screen != Screen.Agent && screen != Screen.Settings -> {
+                    state.isLoading && state.projects.isEmpty() && screen != Screen.Agent && screen != Screen.Settings && screen != Screen.Tools -> {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                         }
@@ -167,7 +171,18 @@ fun CodePilotApp(container: AppContainer) {
                         state = state,
                         viewModel = viewModel,
                         onBack = { screen = Screen.Projects },
-                        onExportZip = { viewModel.exportCurrentProjectZip() }
+                        onExportZip = { viewModel.exportCurrentProjectZip() },
+                        onOpenBrowser = {
+                            toolsSection = "browser"
+                            screen = Screen.Tools
+                        }
+                    )
+                    screen == Screen.Tools -> ToolsScreen(
+                        state = state,
+                        viewModel = viewModel,
+                        section = toolsSection,
+                        onSectionChange = { toolsSection = it },
+                        onOpenSettings = { screen = Screen.Settings }
                     )
                     screen == Screen.Agent -> AgentScreen(
                         state = state,

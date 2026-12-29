@@ -4,6 +4,12 @@ An **ARM32-first Android autonomous coding IDE**, inspired by the architecture a
 workflows of [AntiGem](https://github.com/antigem/antigem) and reimplemented originally
 for devices like the MediaTek Helio G50 (ARMv8 CPU, **32-bit Android userspace**, ~3 GB RAM).
 
+> **Phase 3 status:** advanced editor, two-mode terminal (local + SSH), JGit-based
+> Git tab, tabbed browser + local preview server, MCP-over-HTTP client, and a local
+> plugin/mini-app system are implemented in source (see the Phase 2 line below for
+> the agent engine). **Still NOT built or device/provider-verified** — the sandbox
+> has no JDK/Android SDK (see `docs/PHASE3_TEST_REPORT.md`).
+>
 > **Phase 2 status:** the autonomous agent engine (orchestrator, provider adapters for
 > Chat Completions / Responses / Anthropic Messages / OpenCode-server, approval-gated
 > backed-up file tools with rollback), unified streaming chat, encrypted API-key
@@ -97,8 +103,10 @@ scripts/verify_static.py   Stdlib-only static verification (231 checks)
 
 - **Phase 1:** research, foundation, local IDE, editor, preview, database,
   agent shell, ARM32 build configuration. ✔
-- **Phase 2 (this):** autonomous agent core — unified chat, HTTPS provider adapters,
-  tools with approval, planning/diffs/rollback, session history. ← *current, unbuilt*
+- **Phase 2:** autonomous agent core — unified chat, HTTPS provider adapters,
+  tools with approval, planning/diffs/rollback, session history. ✔ (unbuilt)
+- **Phase 3 (this):** editor pro features, terminal (local + SSH remote), Git,
+  browser + preview server, MCP, plugins/mini-apps. ← *current, unbuilt*
 - **Phase 3:** Git/GitHub, remote Linux workspace + terminal UI, MCP, plugins,
   mini-apps, browser-agent bridge, Connect-to-PC.
 - **Phase 4:** performance/security audit, compatibility testing, fixes, release.

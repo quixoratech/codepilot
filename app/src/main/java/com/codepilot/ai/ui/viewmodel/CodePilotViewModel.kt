@@ -5,6 +5,9 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.codepilot.ai.core.EditorLogic
+import com.codepilot.ai.core.PathSafety
+import com.codepilot.ai.core.RestrictedShell
 import com.codepilot.ai.core.TextSearch
 import com.codepilot.ai.data.db.AgentProfileEntity
 import com.codepilot.ai.data.db.ChatMessageEntity
@@ -21,7 +24,11 @@ import com.codepilot.ai.domain.model.MessageRole
 import com.codepilot.ai.domain.model.ProjectInfo
 import com.codepilot.ai.domain.model.ProjectTemplate
 import com.codepilot.ai.domain.model.ToolActivityUi
+import com.codepilot.ai.domain.provider.ProviderUrls
+import com.codepilot.ai.domain.service.ProjectSearchHit
+import com.codepilot.ai.domain.terminal.SshConfig
 import com.codepilot.ai.data.db.AgentRunEntity
+import com.codepilot.ai.data.db.McpServerEntity
 import com.codepilot.ai.domain.agent.AgentEvent
 import com.codepilot.ai.domain.agent.AgentOrchestrator
 import com.codepilot.ai.domain.agent.AgentPlan
@@ -31,6 +38,12 @@ import com.codepilot.ai.domain.agent.FileToolEngine
 import com.codepilot.ai.domain.agent.OrchestratorConfig
 import com.codepilot.ai.domain.agent.PlanStep
 import com.codepilot.ai.domain.agent.ToolRegistry
+import com.codepilot.ai.domain.git.GitEngine
+import com.codepilot.ai.domain.mcp.McpClient
+import com.codepilot.ai.domain.mcp.McpServerConfig
+import com.codepilot.ai.domain.mcp.McpToolInfo
+import com.codepilot.ai.domain.plugin.BuiltinPlugins
+import com.codepilot.ai.domain.plugin.PluginInfo
 import com.codepilot.ai.domain.provider.AiChunk
 import com.codepilot.ai.domain.provider.ProviderFactory
 import com.codepilot.ai.domain.provider.UnifiedMessage
@@ -60,6 +73,23 @@ data class EditorTabUi(
     val text: String get() = value.text
     val isDirty: Boolean get() = text != savedText
 }
+
+enum class TerminalLineKind { INPUT, OUTPUT, ERROR, SYSTEM }
+
+data class TerminalLineUi(val kind: TerminalLineKind, val text: String)
+
+data class BrowserTabUi(val id: String, val title: String, val url: String)
+
+data class McpServerUi(
+    val id: String, val name: String, val url: String, val enabled: Boolean,
+    val lastError: String, val lastConnectedAt: Long, val hasToken: Boolean
+)
+
+data class PendingMcpCall(
+    val serverId: String, val serverName: String, val toolName: String, val argumentsJson: String
+)
+
+data class PluginUi(val info: PluginInfo, val enabled: Boolean)
 
 data class AgentTimelineEntry(
     val label: String,
@@ -96,6 +126,54 @@ data class CodePilotUiState(
     val connectionTestResult: String? = null,
     val connectionTestBusy: Boolean = false,
     val hasApiKey: Boolean = false,
+    // ---- Phase 3: editor ----
+    val editorFindQuery: String = "",
+    val editorReplaceQuery: String = "",
+    val editorFindCaseSensitive: Boolean = true,
+    val editorFindStatus: String? = null,
+    val tabDiagnostics: List<EditorLogic.Diagnostic> = emptyList(),
+    val foldedStarts: Set<Int> = emptySet(),
+    val projectSearchQuery: String = "",
+    val projectSearchResults: List<ProjectSearchHit> = emptyList(),
+    val projectSearchBusy: Boolean = false,
+    // ---- Phase 3: terminal ----
+    val terminalMode: String = "local",
+    val terminalLines: List<TerminalLineUi> = emptyList(),
+    val terminalCwd: String = "",
+    val terminalBusy: Boolean = false,
+    val sshConnected: Boolean = false,
+    val sshStatusText: String? = null,
+    val sshFingerprint: String? = null,
+    val hasSshPassword: Boolean = false,
+    // ---- Phase 3: git ----
+    val gitStatus: GitEngine.StatusInfo? = null,
+    val gitBusy: Boolean = false,
+    val gitBranches: List<GitEngine.BranchInfo> = emptyList(),
+    val gitLog: List<GitEngine.CommitInfo> = emptyList(),
+    val gitDiffText: String? = null,
+    val gitDiffPath: String? = null,
+    val gitDiffStaged: Boolean = false,
+    val hasGitToken: Boolean = false,
+    // ---- Phase 3: browser + preview ----
+    val browserTabs: List<BrowserTabUi> = emptyList(),
+    val activeBrowserTabId: String? = null,
+    val browserLoading: Boolean = false,
+    val browserError: String? = null,
+    val browserCanBack: Boolean = false,
+    val browserCanForward: Boolean = false,
+    val browserReloadNonce: Int = 0,
+    val previewRunning: Boolean = false,
+    val previewUrl: String? = null,
+    val remotePreviewForwardPort: Int? = null,
+    // ---- Phase 3: MCP ----
+    val mcpServers: List<McpServerUi> = emptyList(),
+    val mcpTools: Map<String, List<McpToolInfo>> = emptyMap(),
+    val mcpBusyServerId: String? = null,
+    val mcpDiagnostics: Map<String, String> = emptyMap(),
+    val mcpPendingCall: PendingMcpCall? = null,
+    val mcpCallResult: String? = null,
+    // ---- Phase 3: plugins ----
+    val plugins: List<PluginUi> = emptyList(),
     val exportedZipPath: String? = null,
     val exportedZipName: String? = null,
     val statusMessage: String? = null,
@@ -123,6 +201,14 @@ class CodePilotViewModel(private val container: AppContainer) : ViewModel() {
     private var sendJob: Job? = null
     private var approvalDeferred: CompletableDeferred<Boolean>? = null
     private val autosaveJobs = mutableMapOf<String, Job>()
+    private var terminalJob: Job? = null
+    private val mcpClients = mutableMapOf<String, McpClient>()
+    private val gitTokenKey = "git:credentials"
+
+    private fun sshPasswordKey(): String {
+        val s = _state.value.settings
+        return "ssh:${s.sshUsername}@${s.sshHost}"
+    }
 
     private val db get() = container.database
 
@@ -158,7 +244,36 @@ class CodePilotViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             container.preferences.settings.collect { settings ->
                 _state.update { it.copy(settings = settings) }
+                val hasPw = withContext(Dispatchers.IO) {
+                    container.apiKeys.has("ssh:${settings.sshUsername}@${settings.sshHost}")
+                }
+                _state.update { if (it.hasSshPassword == hasPw) it else it.copy(hasSshPassword = hasPw) }
             }
+        }
+
+        // Phase 3: MCP servers (Room) + plugin catalog refresh on settings change.
+        viewModelScope.launch {
+            db.mcpServerDao().observeAll().collect { entities ->
+                val uis = entities.map { e ->
+                    McpServerUi(e.id, e.name, e.url, e.isEnabled, e.lastError, e.lastConnectedAt, hasToken = false)
+                }
+                _state.update { it.copy(mcpServers = uis) }
+                uis.forEach { server ->
+                    viewModelScope.launch {
+                        val has = withContext(Dispatchers.IO) { container.apiKeys.has("mcp:${server.id}") }
+                        _state.update { current ->
+                            current.copy(mcpServers = current.mcpServers.map {
+                                if (it.id == server.id) it.copy(hasToken = has) else it
+                            })
+                        }
+                    }
+                }
+            }
+        }
+        viewModelScope.launch {
+            val hasToken = withContext(Dispatchers.IO) { container.apiKeys.has(gitTokenKey) }
+            _state.update { it.copy(hasGitToken = hasToken) }
+            refreshPlugins()
         }
 
         viewModelScope.launch {
@@ -540,7 +655,8 @@ class CodePilotViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun selectTab(tabId: String) {
-        _state.update { it.copy(selectedTabId = tabId) }
+        _state.update { it.copy(selectedTabId = tabId, foldedStarts = emptySet()) }
+        recomputeDiagnostics()
         _state.value.tabs.firstOrNull { it.id == tabId }?.let { tab ->
             viewModelScope.launch {
                 db.editorTabDao().upsert(EditorTabEntity(tab.projectId, tab.relativePath, lastOpenedAt = System.currentTimeMillis()))
@@ -564,13 +680,28 @@ class CodePilotViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun onEditorChange(tabId: String, newValue: TextFieldValue) {
+        // Phase 3 smart typing: auto-close brackets/quotes, type-over closers,
+        // auto-indent on Enter — computed on plain strings by EditorLogic.
+        val currentTab = _state.value.tabs.firstOrNull { it.id == tabId }
+        val effective = if (currentTab != null && currentTab.text != newValue.text) {
+            val result = EditorLogic.applyChange(
+                currentTab.text, newValue.text, newValue.selection.start
+            )
+            if (result.text == newValue.text && result.cursor == newValue.selection.start) {
+                newValue
+            } else {
+                TextFieldValue(result.text, TextRange(result.cursor))
+            }
+        } else {
+            newValue
+        }
         _state.update { current ->
             current.copy(
                 tabs = current.tabs.map { tab ->
                     if (tab.id != tabId) tab
-                    else if (tab.text == newValue.text) tab.copy(value = newValue)
+                    else if (tab.text == effective.text) tab.copy(value = effective)
                     else tab.copy(
-                        value = newValue,
+                        value = effective,
                         undoStack = (tab.undoStack + tab.text).takeLast(100),
                         redoStack = emptyList()
                     )
@@ -578,7 +709,8 @@ class CodePilotViewModel(private val container: AppContainer) : ViewModel() {
                 selectedTabId = tabId
             )
         }
-        if (_state.value.settings.autosave) scheduleAutosave(tabId)
+        recomputeDiagnostics()
+        if (_state.value.settings.autosaveEnabled) scheduleAutosave(tabId)
     }
 
     fun undo(tabId: String) {
@@ -595,7 +727,7 @@ class CodePilotViewModel(private val container: AppContainer) : ViewModel() {
                 }
             })
         }
-        if (_state.value.settings.autosave) scheduleAutosave(tabId)
+        if (_state.value.settings.autosaveEnabled) scheduleAutosave(tabId)
     }
 
     fun redo(tabId: String) {
@@ -612,7 +744,7 @@ class CodePilotViewModel(private val container: AppContainer) : ViewModel() {
                 }
             })
         }
-        if (_state.value.settings.autosave) scheduleAutosave(tabId)
+        if (_state.value.settings.autosaveEnabled) scheduleAutosave(tabId)
     }
 
     fun replaceAll(tabId: String, query: String, replacement: String, caseSensitive: Boolean) {
@@ -635,7 +767,7 @@ class CodePilotViewModel(private val container: AppContainer) : ViewModel() {
                 statusMessage = "Replaced $count occurrence(s) of “$query”"
             )
         }
-        if (_state.value.settings.autosave) scheduleAutosave(tabId)
+        if (_state.value.settings.autosaveEnabled) scheduleAutosave(tabId)
     }
 
     fun saveTab(tabId: String) = saveTabInternal(tabId, quiet = false)
@@ -676,6 +808,232 @@ class CodePilotViewModel(private val container: AppContainer) : ViewModel() {
             saveTabInternal(tabId, quiet = true)
         }
     }
+
+    // ---------- Phase 3: editor intelligence ----------
+
+    /** Recompute diagnostics for the SELECTED tab (bounded work: skipped over 128 KiB). */
+    private fun recomputeDiagnostics() {
+        val tab = _state.value.selectedTab ?: run {
+            _state.update { it.copy(tabDiagnostics = emptyList()) }
+            return
+        }
+        val diagnostics = if (tab.text.length <= 128 * 1024) {
+            EditorLogic.diagnose(tab.text, tab.fileName)
+        } else {
+            listOf(EditorLogic.Diagnostic(1, EditorLogic.Severity.INFO, "Diagnostics paused for very large files"))
+        }
+        _state.update { it.copy(tabDiagnostics = diagnostics) }
+    }
+
+    fun toggleFold(startOffset: Int) {
+        _state.update { current ->
+            val next = current.foldedStarts.toMutableSet()
+            if (startOffset in next) next.remove(startOffset) else next.add(startOffset)
+            current.copy(foldedStarts = next)
+        }
+    }
+
+    fun setFindQuery(value: String) = _state.update { it.copy(editorFindQuery = value, editorFindStatus = null) }
+    fun setReplaceQuery(value: String) = _state.update { it.copy(editorReplaceQuery = value) }
+    fun setFindCaseSensitive(value: Boolean) =
+        _state.update { it.copy(editorFindCaseSensitive = value, editorFindStatus = null) }
+
+    private fun findMatchesFrom(text: String, query: String, caseSensitive: Boolean, from: Int, wrap: Boolean): IntRange? {
+        if (query.isEmpty()) return null
+        val haystack = if (caseSensitive) text else text.lowercase()
+        val needle = if (caseSensitive) query else query.lowercase()
+        var at = haystack.indexOf(needle, from.coerceIn(0, text.length))
+        if (at < 0 && wrap) at = haystack.indexOf(needle, 0)
+        if (at < 0) return null
+        return at until (at + needle.length)
+    }
+
+    fun findNext() = findInEditor(forward = true)
+    fun findPrevious() = findInEditor(forward = false)
+
+    private fun findInEditor(forward: Boolean) {
+        val tab = _state.value.selectedTab ?: return
+        val query = _state.value.editorFindQuery
+        val caseSensitive = _state.value.editorFindCaseSensitive
+        val total = TextSearch.countMatches(tab.text, query, caseSensitive)
+        if (query.isEmpty() || total == 0) {
+            _state.update { it.copy(editorFindStatus = if (query.isEmpty()) "Type a search term" else "No matches for “$query”") }
+            return
+        }
+        val selection = tab.value.selection
+        val range = if (forward) {
+            findMatchesFrom(tab.text, query, caseSensitive, selection.end, wrap = true)
+        } else {
+            // Search backwards: find last match starting before selection.start.
+            val haystack = if (caseSensitive) tab.text else tab.text.lowercase()
+            val needle = if (caseSensitive) query else query.lowercase()
+            val before = haystack.substring(0, selection.start.coerceIn(0, tab.text.length))
+                .lastIndexOf(needle)
+            val at = if (before >= 0) before else haystack.lastIndexOf(needle)
+            if (at >= 0) at until (at + needle.length) else null
+        }
+        if (range == null) {
+            _state.update { it.copy(editorFindStatus = "No more matches") }
+            return
+        }
+        val line = tab.text.substring(0, range.first).count { it == '\n' } + 1
+        _state.update { current ->
+            current.copy(
+                tabs = current.tabs.map { t ->
+                    if (t.id == tab.id) t.copy(value = TextFieldValue(tab.text, TextRange(range))) else t
+                },
+                editorFindStatus = "Line $line · $total match(es) in file"
+            )
+        }
+    }
+
+    fun replaceCurrentInEditor() {
+        val tab = _state.value.selectedTab ?: return
+        val query = _state.value.editorFindQuery
+        val replacement = _state.value.editorReplaceQuery
+        if (query.isEmpty()) return
+        val selection = tab.value.selection
+        val selectedText = tab.text.substring(selection.start.coerceIn(0, tab.text.length), selection.end.coerceIn(0, tab.text.length))
+        val matchesQuery = if (_state.value.editorFindCaseSensitive) selectedText == query
+            else selectedText.equals(query, ignoreCase = true)
+        if (!matchesQuery) {
+            findNext()
+            return
+        }
+        val newText = tab.text.replaceRange(selection.start, selection.end, replacement)
+        _state.update { current ->
+            current.copy(
+                tabs = current.tabs.map { t ->
+                    if (t.id != tab.id) t
+                    else t.copy(
+                        value = TextFieldValue(newText, TextRange(selection.start, selection.start + replacement.length)),
+                        undoStack = (t.undoStack + t.text).takeLast(100),
+                        redoStack = emptyList()
+                    )
+                }
+            )
+        }
+        recomputeDiagnostics()
+        if (_state.value.settings.autosaveEnabled) scheduleAutosave(tab.id)
+        findNext()
+    }
+
+    fun replaceAllInEditor() {
+        val tab = _state.value.selectedTab ?: return
+        replaceAll(tab.id, _state.value.editorFindQuery, _state.value.editorReplaceQuery, _state.value.editorFindCaseSensitive)
+        recomputeDiagnostics()
+    }
+
+    fun setProjectSearchQuery(value: String) = _state.update { it.copy(projectSearchQuery = value) }
+
+    fun runProjectSearch() {
+        val project = _state.value.selectedProject ?: run {
+            _state.update { it.copy(errorMessage = "Open a project to search its files") }
+            return
+        }
+        val query = _state.value.projectSearchQuery
+        if (query.isBlank()) {
+            _state.update { it.copy(projectSearchResults = emptyList()) }
+            return
+        }
+        _state.update { it.copy(projectSearchBusy = true) }
+        viewModelScope.launch {
+            try {
+                val hits = container.projectFiles.searchText(
+                    project.directoryName, query, caseSensitive = _state.value.editorFindCaseSensitive
+                )
+                _state.update {
+                    it.copy(
+                        projectSearchBusy = false,
+                        projectSearchResults = hits,
+                        statusMessage = "${hits.size} match(es) for “$query”"
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(projectSearchBusy = false) }
+                fail(e)
+            }
+        }
+    }
+
+    fun openSearchHit(hit: ProjectSearchHit) {
+        openFile(hit.relativePath)
+        viewModelScope.launch {
+            // openFile loads asynchronously; wait briefly for the tab to appear, then place the cursor.
+            repeat(40) {
+                val tab = _state.value.tabs.firstOrNull { it.relativePath == hit.relativePath }
+                if (tab != null) {
+                    val lines = tab.text.split("\n")
+                    var offset = 0
+                    for (i in 0 until (hit.line - 1).coerceAtMost(lines.lastIndex)) offset += lines[i].length + 1
+                    val cursor = (offset + (hit.column - 1)).coerceIn(0, tab.text.length)
+                    _state.update { current ->
+                        current.copy(
+                            selectedTabId = tab.id,
+                            tabs = current.tabs.map { t ->
+                                if (t.id == tab.id) t.copy(value = TextFieldValue(t.text, TextRange(cursor))) else t
+                            }
+                        )
+                    }
+                    return@launch
+                }
+                delay(100)
+            }
+        }
+    }
+
+    fun moveEntry(relativePath: String, destRelative: String) {
+        val project = _state.value.selectedProject ?: return
+        viewModelScope.launch {
+            try {
+                val entry = container.projectFiles.move(project.directoryName, relativePath, destRelative)
+                // Remap any open tabs under the moved path and persist the new paths.
+                val remapped = _state.value.tabs.filter {
+                    it.relativePath == relativePath || it.relativePath.startsWith("$relativePath/")
+                }
+                _state.update { current ->
+                    current.copy(
+                        tabs = current.tabs.map { tab ->
+                            when {
+                                tab.relativePath == relativePath -> tab.copy(
+                                    relativePath = entry.relativePath,
+                                    fileName = entry.name
+                                )
+                                tab.relativePath.startsWith("$relativePath/") -> tab.copy(
+                                    relativePath = entry.relativePath + tab.relativePath.removePrefix(relativePath),
+                                    fileName = tab.fileName
+                                )
+                                else -> tab
+                            }
+                        }
+                    )
+                }
+                remapped.forEach { old ->
+                    db.editorTabDao().delete(old.projectId, old.relativePath)
+                    val updated = _state.value.tabs.firstOrNull { it.id == old.id }
+                    if (updated != null) {
+                        db.editorTabDao().upsert(
+                            EditorTabEntity(updated.projectId, updated.relativePath, lastOpenedAt = System.currentTimeMillis())
+                        )
+                    }
+                }
+                _state.update { it.copy(statusMessage = "Moved to ${entry.relativePath}") }
+                refreshTree()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                fail(e)
+            }
+        }
+    }
+
+    fun setEditorFontSize(value: Int) = viewModelScope.launch { container.preferences.setEditorFontSize(value) }
+    fun setEditorTheme(value: String) = viewModelScope.launch { container.preferences.setEditorTheme(value) }
+    fun setAutosaveMode(value: String) = viewModelScope.launch { container.preferences.setAutosaveMode(value) }
+    fun setGitIdentity(name: String, email: String) =
+        viewModelScope.launch { container.preferences.setGitIdentity(name.trim(), email.trim()) }
 
     // ---------- Preview & export ----------
 
@@ -1212,8 +1570,11 @@ class CodePilotViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
-    private fun fail(error: Exception) {
-        _state.update { it.copy(errorMessage = error.message ?: error.javaClass.simpleName, isLoading = false) }
+    private fun fail(error: Exception, prefix: String? = null) {
+        val message = error.message ?: error.javaClass.simpleName
+        _state.update {
+            it.copy(errorMessage = if (prefix.isNullOrBlank()) message else "$prefix: $message", isLoading = false)
+        }
     }
 
     private fun ProjectInfo.toEntity() = com.codepilot.ai.data.db.ProjectEntity(
@@ -1253,6 +1614,820 @@ class CodePilotViewModel(private val container: AppContainer) : ViewModel() {
         value = TextFieldValue(text, TextRange(text.length)),
         savedText = text
     )
+
+
+    // ---------- Phase 3: terminal (local + remote SSH) ----------
+
+    fun setTerminalMode(mode: String) = _state.update { it.copy(terminalMode = mode) }
+
+    private fun appendTerminal(kind: TerminalLineKind, text: String) {
+        if (text.isEmpty()) return
+        val newLines = text.split("\n").map { TerminalLineUi(kind, it) }
+        _state.update { current ->
+            val merged = (current.terminalLines + newLines).takeLast(600)
+            current.copy(terminalLines = merged)
+        }
+    }
+
+    fun clearTerminal() = _state.update { it.copy(terminalLines = emptyList()) }
+
+    private fun tokenizeShell(line: String): List<String> {
+        val out = mutableListOf<String>()
+        val cur = StringBuilder()
+        var quote: Char? = null
+        for (c in line) {
+            when {
+                quote != null -> if (c == quote) quote = null else cur.append(c)
+                c == '"' || c == '\'' -> quote = c
+                c == ' ' || c == '\t' -> {
+                    if (cur.isNotEmpty()) {
+                        out.add(cur.toString())
+                        cur.clear()
+                    }
+                }
+                else -> cur.append(c)
+            }
+        }
+        if (cur.isNotEmpty()) out.add(cur.toString())
+        return out
+    }
+
+    fun terminalSubmit(rawInput: String) {
+        val input = rawInput.trim()
+        if (input.isEmpty()) return
+        appendTerminal(TerminalLineKind.INPUT, "$ $input")
+        if (_state.value.terminalMode == "remote") {
+            runRemoteCommand(input)
+            return
+        }
+        if (input == "clear") {
+            clearTerminal()
+            return
+        }
+        val root = _state.value.selectedProject?.let {
+            container.projectFiles.projectRootFile(it.directoryName)
+        } ?: container.agentScratchDir
+        if (input == "git" || input.startsWith("git ")) {
+            _state.update { it.copy(terminalBusy = true) }
+            viewModelScope.launch {
+                try {
+                    val output = runLocalGitCommand(root, tokenizeShell(input).drop(1))
+                    appendTerminal(TerminalLineKind.OUTPUT, output)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    appendTerminal(TerminalLineKind.ERROR, e.message ?: "git command failed")
+                } finally {
+                    _state.update { it.copy(terminalBusy = false) }
+                }
+            }
+            return
+        }
+        _state.update { it.copy(terminalBusy = true) }
+        viewModelScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    RestrictedShell.executeSession(root, _state.value.terminalCwd, input)
+                }
+                _state.update { it.copy(terminalCwd = result.cwdRelative) }
+                val kind = if (result.exitCode == 0) TerminalLineKind.OUTPUT else TerminalLineKind.ERROR
+                appendTerminal(kind, result.output)
+                if (result.output.isNotEmpty() && result.exitCode != 0 && !result.output.startsWith("Error")) {
+                    // exit code already conveyed by styling; no extra noise
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                appendTerminal(TerminalLineKind.ERROR, e.message ?: "Command failed")
+            } finally {
+                _state.update { it.copy(terminalBusy = false) }
+            }
+        }
+    }
+
+    private suspend fun runLocalGitCommand(root: java.io.File, args: List<String>): String {
+        val engine = container.gitEngine
+        val settings = _state.value.settings
+        val token = withContext(Dispatchers.IO) { container.apiKeys.get(gitTokenKey) }
+        if (args.isEmpty()) return "Usage: git status | git add <path...> | git commit -m \"msg\" | git log | git branch | git diff [path] | git pull | git push | git fetch | git init"
+        return when (args[0].lowercase()) {
+            "status" -> {
+                val s = engine.status(root)
+                if (!s.isRepository) "Not a Git repository (no .git at or above ${root.name}). Run 'git init'."
+                else buildString {
+                    appendLine("On branch ${s.currentBranch ?: "(detached)"}")
+                    val staged = s.stagedPaths
+                    val unstaged = s.unstagedPaths
+                    if (staged.isNotEmpty()) { appendLine("Staged:"); staged.forEach { appendLine("  $it") } }
+                    if (unstaged.isNotEmpty()) { appendLine("Unstaged:"); unstaged.forEach { appendLine("  $it") } }
+                    if (s.untracked.isNotEmpty()) { appendLine("Untracked:"); s.untracked.forEach { appendLine("  $it") } }
+                    if (s.conflicting.isNotEmpty()) { appendLine("Conflicts:"); s.conflicting.forEach { appendLine("  $it") } }
+                    if (s.isClean) appendLine("Working tree clean.")
+                }.trimEnd()
+            }
+            "add" -> {
+                val targets = args.drop(1)
+                if (targets.isEmpty()) return "Usage: git add <path...>  (or git add . for everything)"
+                if (targets == listOf(".")) {
+                    val s = engine.status(root)
+                    val all = (s.unstagedPaths + s.untracked).distinct()
+                    if (all.isEmpty()) "Nothing to stage." else engine.stage(root, all)
+                } else engine.stage(root, targets)
+            }
+            "commit" -> {
+                val message = if (args.size >= 3 && args[1] == "-m") args.drop(2).joinToString(" ")
+                    else return "Usage: git commit -m \"message\""
+                engine.commit(root, message, settings.gitAuthorName, settings.gitAuthorEmail)
+            }
+            "log" -> engine.log(root, 10).joinToString("\n") { "${it.shortHash} ${it.message}" }
+                .ifEmpty { "(no commits yet)" }
+            "branch" -> {
+                if (args.size >= 3 && args[1] == "-m") return "Branch creation in terminal: use the Git tab (safer preview)."
+                engine.branches(root).joinToString("\n") { "${if (it.isCurrent) "* " else "  "}${it.name}" }
+            }
+            "diff" -> {
+                val path = args.getOrNull(1)
+                if (path != null) engine.diffFile(root, path, staged = false)
+                else {
+                    val s = engine.status(root)
+                    val files = (s.stagedPaths + s.unstagedPaths).distinct()
+                    if (files.isEmpty()) "(no changes)" else "Changed files:\n" + files.joinToString("\n")
+                }
+            }
+            "init" -> engine.init(root)
+            "pull" -> engine.pull(root, token)
+            "push" -> engine.push(root, token)
+            "fetch" -> engine.fetch(root, token)
+            else -> "Unsupported in the local terminal: git ${args[0]}. " +
+                "Supported: status, add, commit -m, log, branch (list), diff, init, pull, push, fetch. " +
+                "Use the Git tab for clone/branches/conflicts."
+        }
+    }
+
+    private fun runRemoteCommand(input: String) {
+        if (!container.sshEngine.isConnected) {
+            appendTerminal(
+                TerminalLineKind.ERROR,
+                "Not connected. Fill in the SSH settings below and tap Connect first. " +
+                    "Nothing runs remotely until you connect and type a command."
+            )
+            return
+        }
+        _state.update { it.copy(terminalBusy = true) }
+        terminalJob?.cancel()
+        terminalJob = viewModelScope.launch {
+            try {
+                val remoteDir = _state.value.settings.sshRemoteDir.ifBlank { "." }
+                val code = container.sshEngine.exec(input, remoteDir) { line ->
+                    appendTerminal(TerminalLineKind.OUTPUT, line)
+                }
+                if (code != 0) appendTerminal(TerminalLineKind.SYSTEM, "[exit $code]")
+            } catch (e: CancellationException) {
+                appendTerminal(TerminalLineKind.SYSTEM, "[cancelled]")
+                throw e
+            } catch (e: Exception) {
+                appendTerminal(TerminalLineKind.ERROR, e.message ?: "Remote command failed")
+            } finally {
+                _state.update { it.copy(terminalBusy = false) }
+            }
+        }
+    }
+
+    fun terminalStop() {
+        terminalJob?.cancel()
+        terminalJob = null
+        container.sshEngine.cancelActive()
+        _state.update { it.copy(terminalBusy = false) }
+    }
+
+    fun saveSshConfig(host: String, port: Int, username: String, remoteDir: String, password: String) {
+        viewModelScope.launch {
+            container.preferences.setSshConfig(host.trim(), port, username.trim(), remoteDir)
+            if (password.isNotEmpty()) {
+                withContext(Dispatchers.IO) {
+                    container.apiKeys.put("ssh:${username.trim()}@${host.trim()}", password)
+                }
+            }
+            val has = withContext(Dispatchers.IO) { container.apiKeys.has("ssh:${username.trim()}@${host.trim()}") }
+            _state.update { it.copy(hasSshPassword = has) }
+        }
+    }
+
+    fun clearSshPassword() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { container.apiKeys.remove(sshPasswordKey()) }
+            _state.update { it.copy(hasSshPassword = false, statusMessage = "SSH password cleared from secure storage") }
+        }
+    }
+
+    fun sshConnect() {
+        val s = _state.value.settings
+        if (s.sshHost.isBlank() || s.sshUsername.isBlank()) {
+            _state.update { it.copy(errorMessage = "Enter SSH host and username first") }
+            return
+        }
+        appendTerminal(TerminalLineKind.SYSTEM, "Connecting to ${s.sshUsername}@${s.sshHost}:${s.sshPort} …")
+        viewModelScope.launch {
+            try {
+                val password = withContext(Dispatchers.IO) { container.apiKeys.get(sshPasswordKey()) }
+                val fingerprint = container.sshEngine.connect(
+                    SshConfig(s.sshHost.trim(), s.sshPort, s.sshUsername.trim(), s.sshRemoteDir), password
+                )
+                _state.update {
+                    it.copy(
+                        sshConnected = true,
+                        sshFingerprint = fingerprint,
+                        sshStatusText = "Connected to ${s.sshHost}:${s.sshPort}"
+                    )
+                }
+                appendTerminal(TerminalLineKind.SYSTEM, "Connected. Host key: $fingerprint")
+                appendTerminal(TerminalLineKind.SYSTEM, "Commands run on the server in ${s.sshRemoteDir}. Nothing runs until you type one.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(sshConnected = false, sshStatusText = e.message) }
+                appendTerminal(TerminalLineKind.ERROR, e.message ?: "SSH connection failed")
+            }
+        }
+    }
+
+    fun sshDisconnect() {
+        container.sshEngine.disconnect()
+        _state.update { it.copy(sshConnected = false, sshStatusText = "Disconnected", remotePreviewForwardPort = null) }
+        appendTerminal(TerminalLineKind.SYSTEM, "Disconnected from SSH server.")
+    }
+
+    fun sshForgetHost() {
+        val s = _state.value.settings
+        val forgotten = container.sshEngine.forgetHost(s.sshHost.trim(), s.sshPort)
+        _state.update { it.copy(sshFingerprint = null, statusMessage = if (forgotten) "Pinned host key forgotten — next connect will re-pin (TOFU)" else "No pinned key for this host") }
+    }
+
+    // ---------- Phase 3: git ----------
+
+    private fun gitProjectRoot(): java.io.File? =
+        _state.value.selectedProject?.let { container.projectFiles.projectRootFile(it.directoryName) }
+
+    fun refreshGit() {
+        val root = gitProjectRoot() ?: run {
+            _state.update { it.copy(gitStatus = null, gitBranches = emptyList(), gitLog = emptyList()) }
+            return
+        }
+        _state.update { it.copy(gitBusy = true) }
+        viewModelScope.launch {
+            try {
+                val status = container.gitEngine.status(root)
+                val branches = if (status.isRepository) runCatching { container.gitEngine.branches(root) }.getOrDefault(emptyList()) else emptyList()
+                val log = if (status.isRepository) runCatching { container.gitEngine.log(root, 30) }.getOrDefault(emptyList()) else emptyList()
+                _state.update { it.copy(gitStatus = status, gitBranches = branches, gitLog = log, gitBusy = false) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(gitBusy = false) }
+                fail(e)
+            }
+        }
+    }
+
+    private fun gitAction(block: suspend () -> String) {
+        _state.update { it.copy(gitBusy = true) }
+        viewModelScope.launch {
+            try {
+                val message = block()
+                _state.update { it.copy(gitBusy = false, statusMessage = message, gitDiffText = null, gitDiffPath = null) }
+                refreshGit()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(gitBusy = false) }
+                fail(e)
+            }
+        }
+    }
+
+    fun gitInit() {
+        val root = gitProjectRoot() ?: return failMissingProject()
+        gitAction { container.gitEngine.init(root) }
+    }
+
+    fun gitClone(url: String, folderName: String) {
+        val project = _state.value.selectedProject
+        val baseDir = project?.let { container.projectFiles.projectRootFile(it.directoryName) }
+            ?: container.agentScratchDir
+        val name = folderName.trim().ifBlank { url.substringAfterLast('/').removeSuffix(".git") }
+        if (name.isBlank() || name.contains('/') || name.contains('\\')) {
+            _state.update { it.copy(errorMessage = "Choose a simple folder name for the clone") }
+            return
+        }
+        val dest = java.io.File(baseDir, name)
+        _state.update { it.copy(gitBusy = true) }
+        viewModelScope.launch {
+            try {
+                val token = withContext(Dispatchers.IO) { container.apiKeys.get(gitTokenKey) }
+                val message = container.gitEngine.clone(url.trim(), dest, token)
+                _state.update { it.copy(gitBusy = false, statusMessage = message) }
+                refreshTree()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(gitBusy = false) }
+                fail(e, prefix = "Clone failed")
+            }
+        }
+    }
+
+    fun gitStage(path: String) {
+        val root = gitProjectRoot() ?: return failMissingProject()
+        gitAction { container.gitEngine.stage(root, listOf(path)) }
+    }
+
+    fun gitStageAll() {
+        val root = gitProjectRoot() ?: return failMissingProject()
+        val status = _state.value.gitStatus ?: return
+        val all = (status.unstagedPaths + status.untracked).distinct()
+        if (all.isEmpty()) {
+            _state.update { it.copy(statusMessage = "Nothing to stage") }
+            return
+        }
+        gitAction { container.gitEngine.stage(root, all) }
+    }
+
+    fun gitUnstage(path: String) {
+        val root = gitProjectRoot() ?: return failMissingProject()
+        gitAction { container.gitEngine.unstage(root, listOf(path)) }
+    }
+
+    fun gitCommit(message: String) {
+        val root = gitProjectRoot() ?: return failMissingProject()
+        val settings = _state.value.settings
+        gitAction {
+            container.gitEngine.commit(root, message, settings.gitAuthorName, settings.gitAuthorEmail)
+        }
+    }
+
+    fun gitPull() {
+        val root = gitProjectRoot() ?: return failMissingProject()
+        gitAction {
+            val token = withContext(Dispatchers.IO) { container.apiKeys.get(gitTokenKey) }
+            container.gitEngine.pull(root, token)
+        }
+    }
+
+    fun gitPush() {
+        val root = gitProjectRoot() ?: return failMissingProject()
+        gitAction {
+            val token = withContext(Dispatchers.IO) { container.apiKeys.get(gitTokenKey) }
+            container.gitEngine.push(root, token)
+        }
+    }
+
+    fun gitFetch() {
+        val root = gitProjectRoot() ?: return failMissingProject()
+        gitAction {
+            val token = withContext(Dispatchers.IO) { container.apiKeys.get(gitTokenKey) }
+            container.gitEngine.fetch(root, token)
+        }
+    }
+
+    fun gitCheckout(branch: String) {
+        val root = gitProjectRoot() ?: return failMissingProject()
+        gitAction { container.gitEngine.checkout(root, branch) }
+    }
+
+    fun gitCreateBranch(name: String, checkout: Boolean) {
+        val root = gitProjectRoot() ?: return failMissingProject()
+        gitAction { container.gitEngine.createBranch(root, name, checkout) }
+    }
+
+    fun gitLoadDiff(path: String, staged: Boolean) {
+        val root = gitProjectRoot() ?: return
+        _state.update { it.copy(gitDiffPath = path, gitDiffStaged = staged, gitDiffText = "Loading diff…") }
+        viewModelScope.launch {
+            try {
+                val text = container.gitEngine.diffFile(root, path, staged)
+                _state.update { current ->
+                    if (current.gitDiffPath == path) current.copy(gitDiffText = text) else current
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(gitDiffText = "Error: ${e.message}") }
+            }
+        }
+    }
+
+    fun saveGitToken(token: String) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { container.apiKeys.put(gitTokenKey, token.trim()) }
+            _state.update {
+                it.copy(
+                    hasGitToken = token.isNotBlank(),
+                    statusMessage = if (token.isNotBlank()) "Git token saved (encrypted on this device)" else "Git token cleared"
+                )
+            }
+        }
+    }
+
+    fun clearGitToken() = saveGitToken("")
+
+    private fun failMissingProject() {
+        _state.update { it.copy(errorMessage = "Open a project first — Git and the local terminal operate inside a project") }
+    }
+
+    // ---------- Phase 3: browser & preview ----------
+
+    fun browserHomeUrl(): String = "https://duckduckgo.com"
+
+    fun normalizeBrowserUrl(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        return if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) trimmed else "https://$trimmed"
+    }
+
+    private fun ensureBrowserTab(url: String, title: String = "New tab"): BrowserTabUi {
+        val existing = _state.value.browserTabs
+        val tab = if (existing.isEmpty()) {
+            BrowserTabUi("tab-${UUID.randomUUID()}", title, url)
+        } else {
+            existing.firstOrNull { it.id == _state.value.activeBrowserTabId } ?: existing.first()
+        }
+        _state.update { current ->
+            val tabs = if (current.browserTabs.isEmpty()) listOf(tab) else current.browserTabs
+            current.copy(browserTabs = tabs, activeBrowserTabId = tab.id)
+        }
+        return tab
+    }
+
+    fun openUrlInBrowser(rawUrl: String, newTab: Boolean = false) {
+        val url = normalizeBrowserUrl(rawUrl)
+        if (newTab || _state.value.browserTabs.isEmpty()) {
+            val tab = BrowserTabUi("tab-${UUID.randomUUID()}", "New tab", url)
+            _state.update { current ->
+                current.copy(
+                    browserTabs = current.browserTabs + tab,
+                    activeBrowserTabId = tab.id,
+                    browserError = null
+                )
+            }
+        } else {
+            val activeId = _state.value.activeBrowserTabId
+            _state.update { current ->
+                current.copy(
+                    browserTabs = current.browserTabs.map { if (it.id == activeId) it.copy(url = url) else it },
+                    browserError = null
+                )
+            }
+        }
+    }
+
+    fun browserNewTab() {
+        val tab = BrowserTabUi("tab-${UUID.randomUUID()}", "New tab", "")
+        _state.update { current ->
+            current.copy(browserTabs = current.browserTabs + tab, activeBrowserTabId = tab.id, browserError = null)
+        }
+    }
+
+    fun browserSelectTab(id: String) =
+        _state.update { it.copy(activeBrowserTabId = id, browserError = null) }
+
+    fun browserCloseTab(id: String) {
+        _state.update { current ->
+            val remaining = current.browserTabs.filterNot { it.id == id }
+            current.copy(
+                browserTabs = remaining,
+                activeBrowserTabId = if (current.activeBrowserTabId == id) {
+                    remaining.lastOrNull()?.id
+                } else current.activeBrowserTabId
+            )
+        }
+    }
+
+    fun browserReload() = _state.update { it.copy(browserReloadNonce = it.browserReloadNonce + 1, browserError = null) }
+
+    fun browserPageStateChanged(
+        loading: Boolean, canBack: Boolean, canForward: Boolean, title: String?, url: String? = null
+    ) {
+        val activeId = _state.value.activeBrowserTabId
+        _state.update { current ->
+            current.copy(
+                browserLoading = loading,
+                browserCanBack = canBack,
+                browserCanForward = canForward,
+                browserTabs = current.browserTabs.map { tab ->
+                    if (tab.id != activeId) tab else tab.copy(
+                        title = if (title.isNullOrBlank()) tab.title else title.take(60),
+                        url = if (url.isNullOrBlank() || url == tab.url) tab.url else url
+                    )
+                }
+            )
+        }
+    }
+
+    fun browserPageStarted() {
+        _state.update { it.copy(browserError = null) }
+    }
+
+    fun browserPageError(message: String) {
+        _state.update { it.copy(browserLoading = false, browserError = message) }
+    }
+
+    fun startPreview() {
+        val project = _state.value.selectedProject ?: run {
+            _state.update { it.copy(errorMessage = "Open a project to preview it") }
+            return
+        }
+        val root = container.projectFiles.projectRootFile(project.directoryName)
+        viewModelScope.launch {
+            try {
+                val url = withContext(Dispatchers.IO) { container.previewServer.start(root) }
+                _state.update {
+                    it.copy(
+                        previewRunning = true,
+                        previewUrl = url,
+                        statusMessage = "Local preview running at $url (loopback only)"
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(previewRunning = false, previewUrl = null) }
+                fail(e, prefix = "Preview failed to start")
+            }
+        }
+    }
+
+    fun stopPreview() {
+        container.previewServer.stop()
+        _state.update { it.copy(previewRunning = false, previewUrl = null, statusMessage = "Local preview stopped") }
+    }
+
+    fun startRemotePreview(remotePort: Int) {
+        viewModelScope.launch {
+            try {
+                val localPort = container.sshEngine.startPortForward(remotePort)
+                val url = "http://127.0.0.1:$localPort/"
+                _state.update {
+                    it.copy(
+                        remotePreviewForwardPort = localPort,
+                        statusMessage = "Remote preview forwarded: $url → server port $remotePort"
+                    )
+                }
+                openUrlInBrowser(url)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                fail(e, prefix = "Remote preview failed")
+            }
+        }
+    }
+
+    fun stopRemotePreview() {
+        val port = _state.value.remotePreviewForwardPort ?: return
+        viewModelScope.launch {
+            container.sshEngine.stopPortForward(port)
+            _state.update { it.copy(remotePreviewForwardPort = null, statusMessage = "Remote preview forward stopped") }
+        }
+    }
+
+    // ---------- Phase 3: MCP ----------
+
+    private fun mcpConfigFor(server: McpServerUi, token: String?): McpServerConfig =
+        McpServerConfig(server.id, server.name, server.url, token)
+
+    fun saveMcpServer(existingId: String?, name: String, url: String, enabled: Boolean, token: String) {
+        val trimmedUrl = url.trim()
+        try {
+            ProviderUrls.requireSecure(trimmedUrl)
+        } catch (e: Exception) {
+            _state.update { it.copy(errorMessage = e.message ?: "Invalid MCP server URL") }
+            return
+        }
+        if (name.isBlank()) {
+            _state.update { it.copy(errorMessage = "Give the MCP server a name") }
+            return
+        }
+        val id = existingId ?: "mcp-${UUID.randomUUID()}"
+        viewModelScope.launch {
+            db.mcpServerDao().upsert(
+                McpServerEntity(
+                    id = id, name = name.trim(), url = trimmedUrl, isEnabled = enabled,
+                    createdAt = System.currentTimeMillis(),
+                    lastConnectedAt = _state.value.mcpServers.firstOrNull { it.id == id }?.lastConnectedAt ?: 0L,
+                    lastError = ""
+                )
+            )
+            if (token.isNotBlank()) {
+                withContext(Dispatchers.IO) { container.apiKeys.put("mcp:$id", token.trim()) }
+            }
+            _state.update { it.copy(statusMessage = "MCP server saved") }
+        }
+    }
+
+    fun clearMcpToken(serverId: String) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { container.apiKeys.remove("mcp:$serverId") }
+            _state.update { current ->
+                current.copy(mcpServers = current.mcpServers.map {
+                    if (it.id == serverId) it.copy(hasToken = false) else it
+                })
+            }
+        }
+    }
+
+    fun deleteMcpServer(serverId: String) {
+        mcpClients.remove(serverId)
+        viewModelScope.launch {
+            db.mcpServerDao().deleteById(serverId)
+            withContext(Dispatchers.IO) { container.apiKeys.remove("mcp:$serverId") }
+            _state.update { current ->
+                current.copy(
+                    mcpServers = current.mcpServers.filterNot { it.id == serverId },
+                    mcpTools = current.mcpTools - serverId,
+                    mcpDiagnostics = current.mcpDiagnostics - serverId
+                )
+            }
+        }
+    }
+
+    fun setMcpServerEnabled(serverId: String, enabled: Boolean) {
+        val server = _state.value.mcpServers.firstOrNull { it.id == serverId } ?: return
+        viewModelScope.launch {
+            db.mcpServerDao().upsert(
+                McpServerEntity(
+                    server.id, server.name, server.url, enabled,
+                    System.currentTimeMillis(), server.lastConnectedAt, server.lastError
+                )
+            )
+        }
+    }
+
+    fun mcpConnect(serverId: String) {
+        val server = _state.value.mcpServers.firstOrNull { it.id == serverId } ?: return
+        _state.update { it.copy(mcpBusyServerId = serverId) }
+        viewModelScope.launch {
+            try {
+                val token = withContext(Dispatchers.IO) { container.apiKeys.get("mcp:$serverId") }
+                val config = mcpConfigFor(server, token)
+                val client = McpClient(container.mcpHttpClient)
+                val info = client.initialize(config)
+                val tools = client.listTools(config)
+                mcpClients[serverId] = client
+                val now = System.currentTimeMillis()
+                db.mcpServerDao().upsert(
+                    McpServerEntity(server.id, server.name, server.url, server.enabled, now, now, "")
+                )
+                _state.update { current ->
+                    current.copy(
+                        mcpBusyServerId = null,
+                        mcpTools = current.mcpTools + (serverId to tools),
+                        mcpDiagnostics = current.mcpDiagnostics + (serverId to "Connected: $info · ${tools.size} tool(s)"),
+                        mcpCallResult = null
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val message = e.message ?: "MCP connection failed"
+                db.mcpServerDao().upsert(
+                    McpServerEntity(server.id, server.name, server.url, server.enabled, 0L, 0L, message)
+                )
+                _state.update { current ->
+                    current.copy(
+                        mcpBusyServerId = null,
+                        mcpDiagnostics = current.mcpDiagnostics + (serverId to "Connection failed: $message")
+                    )
+                }
+            }
+        }
+    }
+
+    fun mcpRequestCall(serverId: String, toolName: String, argumentsJson: String) {
+        val server = _state.value.mcpServers.firstOrNull { it.id == serverId } ?: return
+        _state.update {
+            it.copy(mcpPendingCall = PendingMcpCall(serverId, server.name, toolName, argumentsJson.ifBlank { "{}" }))
+        }
+    }
+
+    fun mcpCancelCall() = _state.update { it.copy(mcpPendingCall = null) }
+
+    fun mcpConfirmCall() {
+        val pending = _state.value.mcpPendingCall ?: return
+        val server = _state.value.mcpServers.firstOrNull { it.id == pending.serverId } ?: run {
+            mcpCancelCall()
+            return
+        }
+        _state.update { it.copy(mcpBusyServerId = pending.serverId, mcpPendingCall = null) }
+        viewModelScope.launch {
+            try {
+                val token = withContext(Dispatchers.IO) { container.apiKeys.get("mcp:${pending.serverId}") }
+                val config = mcpConfigFor(server, token)
+                val client = mcpClients.getOrPut(pending.serverId) { McpClient(container.mcpHttpClient) }
+                val result = client.callTool(config, pending.toolName, pending.argumentsJson)
+                _state.update { current ->
+                    current.copy(
+                        mcpBusyServerId = null,
+                        mcpCallResult = "${pending.toolName} → " + if (result.isError) "ERROR: ${result.text}" else result.text
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { current ->
+                    current.copy(
+                        mcpBusyServerId = null,
+                        mcpCallResult = "Call to ${pending.toolName} failed: ${e.message}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun mcpPing(serverId: String) {
+        val server = _state.value.mcpServers.firstOrNull { it.id == serverId } ?: return
+        _state.update { it.copy(mcpBusyServerId = serverId) }
+        viewModelScope.launch {
+            try {
+                val token = withContext(Dispatchers.IO) { container.apiKeys.get("mcp:$serverId") }
+                val config = mcpConfigFor(server, token)
+                val client = mcpClients.getOrPut(serverId) { McpClient(container.mcpHttpClient) }
+                client.ping(config)
+                _state.update { current ->
+                    current.copy(
+                        mcpBusyServerId = null,
+                        mcpDiagnostics = current.mcpDiagnostics + (serverId to "Ping OK (server responds over Streamable HTTP)")
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { current ->
+                    current.copy(
+                        mcpBusyServerId = null,
+                        mcpDiagnostics = current.mcpDiagnostics + (serverId to "Ping failed: ${e.message}")
+                    )
+                }
+            }
+        }
+    }
+
+    // ---------- Phase 3: plugins ----------
+
+    /** Project root on disk (used by the plugin host's confined reads). */
+    fun projectRootFileForPlugins(directoryName: String): java.io.File =
+        container.projectFiles.projectRootFile(directoryName)
+
+    fun refreshPlugins() {
+        viewModelScope.launch {
+            val imported = withContext(Dispatchers.IO) { container.pluginManager.scan() }
+            val disabled = _state.value.settings.disabledPlugins
+            val all = imported + BuiltinPlugins.all
+            _state.update { current ->
+                current.copy(plugins = all.map { PluginUi(it, enabled = it.id !in disabled) })
+            }
+        }
+    }
+
+    fun setPluginEnabled(pluginId: String, enabled: Boolean) {
+        viewModelScope.launch { container.preferences.setPluginEnabled(pluginId, enabled) }
+        _state.update { current ->
+            current.copy(plugins = current.plugins.map {
+                if (it.info.id == pluginId) it.copy(enabled = enabled) else it
+            })
+        }
+    }
+
+    fun importPluginFromProject(relativePath: String) {
+        val project = _state.value.selectedProject ?: run {
+            _state.update { it.copy(errorMessage = "Open a project first — plugins import from a project folder") }
+            return
+        }
+        val root = container.projectFiles.projectRootFile(project.directoryName)
+        viewModelScope.launch {
+            try {
+                val source = withContext(Dispatchers.IO) { PathSafety.resolveWithin(root, relativePath) }
+                val info = withContext(Dispatchers.IO) { container.pluginManager.importFrom(source) }
+                _state.update {
+                    it.copy(statusMessage = "Imported plugin ${info.manifest.name} (${info.manifest.id})")
+                }
+                refreshPlugins()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                fail(e, prefix = "Plugin import failed")
+            }
+        }
+    }
+
+    fun uninstallPlugin(pluginId: String) {
+        viewModelScope.launch {
+            val removed = withContext(Dispatchers.IO) { container.pluginManager.uninstall(pluginId) }
+            _state.update {
+                it.copy(statusMessage = if (removed) "Plugin uninstalled" else "Plugin folder not found")
+            }
+            refreshPlugins()
+        }
+    }
+
 
     class Factory(private val container: AppContainer) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")

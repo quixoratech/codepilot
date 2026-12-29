@@ -87,11 +87,55 @@ fun SettingsScreen(
         item {
             SectionCard("Editor") {
                 SettingSwitchRow(
-                    title = "Autosave",
-                    body = "Saves open tabs automatically about a second after you stop typing.",
-                    checked = state.settings.autosave,
-                    onCheckedChange = { viewModel.setAutosave(it) }
+                    title = "Autosave (debounced)",
+                    body = "Saves open tabs automatically about a second after you stop typing. Off = manual Save only (Save all still works).",
+                    checked = state.settings.autosaveEnabled,
+                    onCheckedChange = { viewModel.setAutosaveMode(if (it) "debounced" else "off") }
                 )
+                Text(
+                    "Editor font size: ${state.settings.editorFontSize}sp",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(12, 14, 16, 18).forEach { size ->
+                        val selected = state.settings.editorFontSize == size
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.clickable { viewModel.setEditorFontSize(size) }
+                        ) {
+                            Text(
+                                "${size}sp",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
+                }
+                Text(
+                    "Editor theme",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("cosmic" to "Cosmic dark", "light" to "Light").forEach { (value, label) ->
+                        val selected = state.settings.editorTheme == value
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.clickable { viewModel.setEditorTheme(value) }
+                        ) {
+                            Text(
+                                label,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
+                }
                 SettingSwitchRow(
                     title = "Confirm before deleting files",
                     body = "Ask for confirmation before deleting a file or folder in the explorer.",

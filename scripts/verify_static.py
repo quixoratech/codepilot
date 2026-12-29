@@ -123,7 +123,7 @@ def check_braces():
 def check_packages_and_imports():
     declared = {}  # package -> set of top-level names
     decl_re = re.compile(
-        r"^\s*(?:(?:abstract|open|final|internal|private|public|data|sealed|enum)\s+)*(?:class|object|interface|fun)\s+([A-Za-z_]\w*)",
+        r"^\s*(?:(?:abstract|open|final|internal|private|public|data|sealed|enum)\s+)*(?:class|object|interface|fun)\s+(?:[A-Za-z_]\w*\.)?([A-Za-z_]\w*)",
         re.M,
     )
     files = kotlin_files()
@@ -287,6 +287,60 @@ def check_phase2():
         check(f"no fake success wording in agent code: {path.name}", not bad)
 
 
+def check_phase3():
+    base = ROOT / "app/src/main/java/com/codepilot/ai"
+    expected = [
+        "core/EditorLogic.kt",
+        "domain/preview/PreviewServer.kt",
+        "domain/mcp/McpClient.kt",
+        "domain/git/GitEngine.kt",
+        "domain/terminal/SshRemoteEngine.kt",
+        "domain/plugin/PluginManager.kt",
+        "ui/screens/TerminalScreen.kt",
+        "ui/screens/GitScreen.kt",
+        "ui/screens/BrowserScreen.kt",
+        "ui/screens/McpScreen.kt",
+        "ui/screens/PluginsScreen.kt",
+        "ui/screens/ToolsScreen.kt",
+        "ui/screens/MiniApps.kt",
+    ]
+    for rel in expected:
+        check(f"Phase 3 file exists: {rel}", (base / rel).exists())
+    catalog = (ROOT / "gradle/libs.versions.toml").read_text(encoding="utf-8")
+    check("JSch dependency declared (pure-Java SSH)", "com.jcraft.jsch:jsch" in catalog)
+    check("JGit dependency declared (pure-Java Git)", "org.eclipse.jgit:org.eclipse.jgit" in catalog)
+    app_gradle = (ROOT / "app/build.gradle.kts").read_text(encoding="utf-8")
+    check("core library desugaring enabled for JGit APIs", "isCoreLibraryDesugaringEnabled = true" in app_gradle)
+    check("app depends on jsch+jgit", "implementation(libs.jsch)" in app_gradle and "implementation(libs.jgit)" in app_gradle)
+    for sub in ("domain/terminal", "domain/git", "domain/mcp", "domain/plugin", "domain/preview"):
+        text = ""
+        for path in (base / sub).glob("*.kt"):
+            text += path.read_text(encoding="utf-8")
+        check(f"no Runtime.exec/ProcessBuilder in {sub}",
+              "Runtime.getRuntime" not in text and "ProcessBuilder" not in text)
+        lowered = text.lower()
+        bad = False
+        for phrase in ("successfully", "all done", "great news"):
+            idx = lowered.find(phrase)
+            if idx != -1:
+                window = lowered[max(0, idx - 120):idx + 40]
+                if "error" not in window and "fail" not in window:
+                    bad = True
+        check(f"no fake success wording in {sub}", not bad)
+    ssh = (base / "domain/terminal/SshRemoteEngine.kt").read_text(encoding="utf-8")
+    check("SSH host keys are TOFU-pinned", "TofuHostKeyRepository" in ssh and "REJECT" in ssh)
+    git = (base / "domain/git/GitEngine.kt").read_text(encoding="utf-8")
+    check("Git commit refuses secret-looking files", "looksLikeSecret" in git and "Refusing to commit secret" in git)
+    check("Git tokens sanitised from messages", "sanitize" in git)
+    mcp = (base / "domain/mcp/McpClient.kt").read_text(encoding="utf-8")
+    check("MCP client is Streamable HTTP (honest stdio note)", "Streamable HTTP" in mcp and "stdio transport is intentionally NOT supported" in mcp)
+    preview = (base / "domain/preview/PreviewServer.kt").read_text(encoding="utf-8")
+    check("preview server binds loopback only", 'getByName("127.0.0.1")' in preview)
+    db = (base / "data/db/CodePilotDatabase.kt").read_text(encoding="utf-8")
+    check("Room v3 includes MCP servers", "version = 3" in db and "McpServerEntity" in db)
+    check("agentRunDao accessor declared (Phase 2 latent bug)", "abstract fun agentRunDao()" in db)
+
+
 def main():
     check("app module exists (settings.gradle.kts includes :app)", (ROOT / "app/build.gradle.kts").exists())
     check_braces()
@@ -295,6 +349,7 @@ def main():
     check_gradle_catalog()
     check_icons()
     check_phase2()
+    check_phase3()
     print()
     if FAILURES:
         print(f"STATIC VERIFICATION FAILED: {len(FAILURES)} problem(s)")

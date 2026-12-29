@@ -90,3 +90,19 @@ data class AgentRunEntity(
     val startedAt: Long,
     val finishedAt: Long = 0L
 )
+
+/**
+ * One configured MCP server (Phase 3). The auth token (if any) is NOT stored
+ * here — it lives in the Keystore-backed ApiKeyStore under `mcp:<id>`.
+ */
+@Entity(tableName = "mcp_servers", indices = [Index(value = ["createdAt"])])
+data class McpServerEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    /** Streamable-HTTP endpoint URL, e.g. https://…/mcp or http://127.0.0.1:8080/mcp */
+    val url: String,
+    val isEnabled: Boolean = true,
+    val createdAt: Long,
+    val lastConnectedAt: Long = 0L,
+    val lastError: String = ""
+)

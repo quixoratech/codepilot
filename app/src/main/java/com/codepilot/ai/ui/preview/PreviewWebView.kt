@@ -12,27 +12,26 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 
 /**
- * The single preview WebView instance (created only while the preview pane is
- * shown). Loads the project's own index.html with a file:// base URL so its
- * sibling style.css/script.js resolve locally and offline.
+ * Local preview WebView (Phase 3): loads the loopback preview server URL
+ * served by `domain/preview/PreviewServer` from the project's own files.
+ * (Phase 1 loaded an HTML snapshot with a file:// base; the server approach
+ * gives real HTTP semantics — correct MIME types, sibling assets, 404s —
+ * and a proper start/stop lifecycle with startup errors.)
  *
- * Security posture for Phase 1: no JavaScript bridges/interfaces are added,
- * content access is off, universal (network) access from file pages is off,
- * and safe browsing is enabled where available. JavaScript is on because
- * HTML/CSS/JS preview is the feature; the page shown is the user's own
- * project file, opened explicitly. Hardening continues in Phase 4.
+ * Security posture: no JavaScript bridges/interfaces, content access off,
+ * universal (network) access from file pages off, safe browsing on. The
+ * content is the user's own project served from 127.0.0.1.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-fun PreviewWebView(baseUrl: String, html: String, modifier: Modifier = Modifier) {
+fun PreviewWebView(url: String, reloadNonce: Int = 0, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val webView = remember {
         WebView(context).apply {
             settings.javaScriptEnabled = true
-            settings.allowFileAccess = true
-            settings.allowFileAccessFromFileURLs = true
-            settings.allowUniversalAccessFromFileURLs = false
+            settings.allowFileAccess = false
             settings.allowContentAccess = false
+            settings.allowUniversalAccessFromFileURLs = false
             settings.domStorageEnabled = false
             settings.builtInZoomControls = true
             settings.displayZoomControls = false
@@ -48,9 +47,12 @@ fun PreviewWebView(baseUrl: String, html: String, modifier: Modifier = Modifier)
         onDispose { webView.destroy() }
     }
 
-    // Reload only when the project/index.html snapshot actually changes.
-    LaunchedEffect(webView, baseUrl, html) {
-        webView.loadDataWithBaseURL(baseUrl, html, "text/html", "UTF-8", null)
+    LaunchedEffect(webView, url, reloadNonce) {
+        if (url.isNotBlank() && webView.url != url) {
+            webView.loadUrl(url)
+        } else if (url.isNotBlank() && reloadNonce > 0) {
+            webView.reload()
+        }
     }
 
     AndroidView(factory = { webView }, modifier = modifier)

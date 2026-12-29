@@ -34,6 +34,8 @@ android {
     }
 
     compileOptions {
+        // JGit (Phase 3) needs Java 8+ APIs on Android; desugaring supplies them.
+        isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
@@ -77,6 +79,10 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.coroutines.android)
+    // Phase 3: SSH remote terminal (JSch, pure Java) + Git (JGit, pure Java).
+    implementation(libs.jsch)
+    implementation(libs.jgit)
+    coreLibraryDesugaring(libs.desugar.jdk.libs)
 
     testImplementation(libs.junit)
 }

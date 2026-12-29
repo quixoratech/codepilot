@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Create
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -67,7 +68,8 @@ fun WorkspaceScreen(
     viewModel: CodePilotViewModel,
     onBack: () -> Unit,
     onExportZip: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenBrowser: () -> Unit = {}
 ) {
     BackHandler { onBack() }
 
@@ -76,9 +78,9 @@ fun WorkspaceScreen(
     var showSearch by remember { mutableStateOf(false) }
     var showPreview by remember { mutableStateOf(false) }
     var showDiff by remember { mutableStateOf(false) }
-    var query by remember { mutableStateOf("") }
-    var replacement by remember { mutableStateOf("") }
-    var caseSensitive by remember { mutableStateOf(false) }
+    // Find/replace + project search state lives in the ViewModel (Phase 3).
+    var moveTarget by remember { mutableStateOf<FileEntry?>(null) }
+    var moveDest by remember { mutableStateOf("") }
 
     // Dialog targets. Null = closed; "" = project root for create dialogs.
     var createFileParent by remember { mutableStateOf<String?>(null) }
@@ -171,11 +173,15 @@ fun WorkspaceScreen(
             OutlinedButton(
                 onClick = {
                     showPreview = !showPreview
-                    if (showPreview) viewModel.refreshPreview()
+                    if (showPreview && !state.previewRunning) viewModel.startPreview()
                 }
             ) { Text(if (showPreview) "Editor" else "Preview") }
-            if (showPreview) {
-                OutlinedButton(onClick = { viewModel.refreshPreview() }) { Text("Reload preview") }
+            if (showPreview && state.previewRunning) {
+                OutlinedButton(onClick = { viewModel.stopPreview(); viewModel.startPreview() }) { Text("Reload") }
+                OutlinedButton(onClick = { viewModel.stopPreview() }) { Text("Stop preview") }
+                OutlinedButton(onClick = { state.previewUrl?.let { viewModel.openUrlInBrowser(it) }; onOpenBrowser() }) {
+                    Text("Open in browser")
+                }
             }
             OutlinedButton(onClick = onExportZip) { Text("Export ZIP") }
         }
@@ -261,6 +267,14 @@ fun WorkspaceScreen(
                                                     onClick = { menuPath = null; renameTarget = entry }
                                                 )
                                                 DropdownMenuItem(
+                                                    text = { Text("Move…") },
+                                                    onClick = {
+                                                        menuPath = null
+                                                        moveDest = entry.relativePath
+                                                        moveTarget = entry
+                                                    }
+                                                )
+                                                DropdownMenuItem(
                                                     text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
                                                     onClick = {
                                                         menuPath = null
@@ -280,43 +294,93 @@ fun WorkspaceScreen(
         }
 
         val selectedTab = state.selectedTab
-        if (showSearch && selectedTab != null) {
+        if (showSearch) {
             Surface(
                 color = MaterialTheme.colorScheme.surface,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)
             ) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Find in file", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         OutlinedTextField(
-                            value = query,
-                            onValueChange = { query = it },
+                            value = state.editorFindQuery,
+                            onValueChange = { viewModel.setFindQuery(it) },
                             label = { Text("Find") },
                             singleLine = true,
                             modifier = Modifier.weight(1f)
                         )
-                        val count = if (query.isEmpty()) 0 else TextSearch.countMatches(selectedTab.text, query, caseSensitive)
+                        val count = if (state.editorFindQuery.isEmpty()) 0
+                            else TextSearch.countMatches(selectedTab?.text.orEmpty(), state.editorFindQuery, state.editorFindCaseSensitive)
                         Text(
-                            if (query.isEmpty()) "" else "$count match(es)",
+                            if (state.editorFindQuery.isEmpty()) "" else "$count match(es)",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         OutlinedTextField(
-                            value = replacement,
-                            onValueChange = { replacement = it },
+                            value = state.editorReplaceQuery,
+                            onValueChange = { viewModel.setReplaceQuery(it) },
                             label = { Text("Replace with") },
                             singleLine = true,
                             modifier = Modifier.weight(1f)
                         )
+                        OutlinedButton(onClick = { viewModel.replaceCurrentInEditor() }, enabled = selectedTab != null) { Text("Replace") }
                         Button(
-                            onClick = { viewModel.replaceAll(selectedTab.id, query, replacement, caseSensitive) },
-                            enabled = query.isNotEmpty()
+                            onClick = { viewModel.replaceAllInEditor() },
+                            enabled = state.editorFindQuery.isNotEmpty() && selectedTab != null
                         ) { Text("Replace all") }
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = caseSensitive, onCheckedChange = { caseSensitive = it })
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedButton(onClick = { viewModel.findPrevious() }, enabled = selectedTab != null) { Text("Previous") }
+                        OutlinedButton(onClick = { viewModel.findNext() }, enabled = selectedTab != null) { Text("Next") }
+                        Checkbox(checked = state.editorFindCaseSensitive, onCheckedChange = { viewModel.setFindCaseSensitive(it) })
                         Text("Case sensitive", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    state.editorFindStatus?.let { status ->
+                        Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
+                    }
+                    Text("Search project", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = state.projectSearchQuery,
+                            onValueChange = { viewModel.setProjectSearchQuery(it) },
+                            label = { Text("Search all files") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            onClick = { viewModel.runProjectSearch() },
+                            enabled = state.projectSearchQuery.isNotBlank() && !state.projectSearchBusy
+                        ) { Text(if (state.projectSearchBusy) "Searching…" else "Search") }
+                    }
+                    if (state.projectSearchResults.isNotEmpty()) {
+                        Column(
+                            Modifier.fillMaxWidth().height(170.dp).verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            state.projectSearchResults.take(100).forEach { hit ->
+                                Column(
+                                    Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                                        .clickable { viewModel.openSearchHit(hit) }
+                                        .padding(8.dp)
+                                ) {
+                                    Text(
+                                        "${hit.relativePath}:${hit.line}:${hit.column}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = MaterialTheme.colorScheme.secondary
+                                    )
+                                    Text(
+                                        hit.snippet,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -325,27 +389,27 @@ fun WorkspaceScreen(
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
                 showPreview -> {
-                    val html = state.previewHtml
-                    val base = state.previewBaseUrl
-                    if (html == null || base == null) {
+                    val url = state.previewUrl
+                    if (!state.previewRunning || url == null) {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             EmptyState(
-                                title = "No preview loaded",
-                                body = "Add an index.html to this project (or reload) to preview HTML/CSS/JS locally. Preview reads files from disk — save first for the latest version."
+                                title = "Local preview is stopped",
+                                body = "Start the built-in loopback server to preview this project's index.html. It serves your files on this device only — no Node.js needed. Framework dev servers need the remote (SSH) terminal instead."
                             )
-                            OutlinedButton(onClick = { viewModel.refreshPreview() }) { Text("Load index.html") }
+                            Button(onClick = { viewModel.startPreview() }) { Text("Start preview") }
                         }
                     } else {
                         Column(Modifier.fillMaxSize()) {
                             Surface(color = Cosmic.SurfaceHigh, modifier = Modifier.fillMaxWidth()) {
                                 Text(
-                                    "Preview · index.html (local files, offline)",
+                                    "Preview · $url (loopback, offline)",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = Cosmic.OnBackground,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    maxLines = 1
                                 )
                             }
-                            PreviewWebView(baseUrl = base, html = html, modifier = Modifier.fillMaxSize())
+                            PreviewWebView(url = url, modifier = Modifier.fillMaxSize())
                         }
                     }
                 }
@@ -362,7 +426,13 @@ fun WorkspaceScreen(
                     onSave = { viewModel.saveTab(selectedTab.id) },
                     onUndo = { viewModel.undo(selectedTab.id) },
                     onRedo = { viewModel.redo(selectedTab.id) },
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier.fillMaxSize(),
+                    fontSizeSp = state.settings.editorFontSize,
+                    editorTheme = state.settings.editorTheme,
+                    diagnostics = state.tabDiagnostics,
+                    foldedStarts = state.foldedStarts,
+                    onToggleFold = { viewModel.toggleFold(it) },
+                    onToggleFind = { showSearch = !showSearch }
                 )
             }
         }
@@ -391,6 +461,38 @@ fun WorkspaceScreen(
             confirmLabel = "Rename",
             onDismiss = { renameTarget = null },
             onConfirm = { name -> viewModel.renameEntry(entry.relativePath, name) }
+        )
+    }
+    moveTarget?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { moveTarget = null },
+            title = { Text("Move “${entry.name}”") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Destination path inside this project (folders are created as needed; existing destinations are refused):",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = moveDest,
+                        onValueChange = { moveDest = it },
+                        label = { Text("Destination path") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.moveEntry(entry.relativePath, moveDest.trim())
+                        moveTarget = null
+                    },
+                    enabled = moveDest.isNotBlank()
+                ) { Text("Move") }
+            },
+            dismissButton = { TextButton(onClick = { moveTarget = null }) { Text("Cancel") } }
         )
     }
     deleteTarget?.let { entry ->

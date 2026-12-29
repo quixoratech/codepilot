@@ -12,9 +12,10 @@ import androidx.room.RoomDatabase
         ChatMessageEntity::class,
         AgentProfileEntity::class,
         EditorTabEntity::class,
-        AgentRunEntity::class
+        AgentRunEntity::class,
+        McpServerEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class CodePilotDatabase : RoomDatabase() {
@@ -23,6 +24,8 @@ abstract class CodePilotDatabase : RoomDatabase() {
     abstract fun chatMessageDao(): ChatMessageDao
     abstract fun agentProfileDao(): AgentProfileDao
     abstract fun editorTabDao(): EditorTabDao
+    abstract fun mcpServerDao(): McpServerDao
+    abstract fun agentRunDao(): AgentRunDao
 
     companion object {
         @Volatile
@@ -36,7 +39,7 @@ abstract class CodePilotDatabase : RoomDatabase() {
                     "codepilot.db"
                 )
                     // Pre-release schema (no shipped installs to preserve): a
-                    // destructive upgrade is acceptable for Phase 2's new table.
+                    // destructive upgrade is acceptable for these new tables.
                     .fallbackToDestructiveMigration()
                     .build().also { instance = it }
             }

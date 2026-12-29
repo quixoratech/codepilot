@@ -15,6 +15,12 @@ kotlinxSerializationJson = "1.7.3"
 webkit = "1.12.1"
 materialIcons = "1.7.5"
 junit = "4.13.2"
+# Phase 3 pure-Java libraries (no native binaries: safe for armeabi-v7a).
+# JSch 0.1.55 = original JCraft SSH2 client (pure Java).
+# JGit 6.8.0 = Eclipse pure-Java Git implementation (needs core desugaring on Android).
+jsch = "0.1.55"
+jgit = "6.8.0.202311291450-r"
+desugarJdkLibs = "2.1.4"
 
 [libraries]
 androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "coreKtx" }
@@ -31,6 +37,9 @@ androidx-compose-material3 = { group = "androidx.compose.material3", name = "mat
 androidx-compose-material-icons-extended = { group = "androidx.compose.material", name = "material-icons-extended" }
 androidx-compose-material-icons-core = { module = "androidx.compose.material:material-icons-core", version.ref = "materialIcons" }
 junit = { module = "junit:junit", version.ref = "junit" }
+jsch = { module = "com.jcraft.jsch:jsch", version.ref = "jsch" }
+jgit = { module = "org.eclipse.jgit:org.eclipse.jgit", version.ref = "jgit" }
+desugar-jdk-libs = { module = "com.android.tools:desugar_jdk_libs", version.ref = "desugar_jdk_libs" }
 androidx-datastore-preferences = { module = "androidx.datastore:datastore-preferences", version.ref = "datastore" }
 androidx-room-runtime = { module = "androidx.room:room-runtime", version.ref = "room" }
 androidx-room-ktx = { module = "androidx.room:room-ktx", version.ref = "room" }

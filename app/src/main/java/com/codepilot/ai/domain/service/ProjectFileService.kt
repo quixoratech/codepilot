@@ -17,12 +17,21 @@ import java.io.IOException
 import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import java.nio.ByteBuffer
+import java.nio.charset.CodingErrorAction
 
 /**
  * All local project/file operations. Runs on IO, confines every path to
  * filesDir/projects/<project> via [PathSafety], and streams ZIP export so a
  * large project on 3 GB RAM is never loaded fully into memory.
  */
+data class ProjectSearchHit(
+    val relativePath: String,
+    val line: Int,
+    val column: Int,
+    val snippet: String
+)
+
 class ProjectFileService(context: Context) {
 
     private val appContext = context.applicationContext
@@ -167,7 +176,29 @@ class ProjectFileService(context: Context) {
         require(target.length() <= PathSafety.MAX_EDITABLE_FILE_BYTES) {
             "File is larger than 1 MiB and cannot be opened in the Phase 1 editor: ${target.name}"
         }
-        target.readText(Charsets.UTF_8)
+        decodeTextStrict(target.readBytes(), target.name)
+    }
+
+    /**
+     * Strict UTF-8 decoding (Phase 3): malformed input raises an honest,
+     * user-readable error instead of silently inserting U+FFFD replacements.
+     * A UTF-8 BOM is stripped. Writes always use plain UTF-8 (no BOM).
+     */
+    fun decodeTextStrict(bytes: ByteArray, displayName: String): String {
+        val body = if (bytes.size >= 3 &&
+            bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte()
+        ) bytes.copyOfRange(3, bytes.size) else bytes
+        val decoder = Charsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+        return try {
+            decoder.decode(ByteBuffer.wrap(body)).toString()
+        } catch (e: Exception) {
+            throw IOException(
+                "$displayName is not valid UTF-8 text and cannot be opened in the editor. " +
+                    "It may be a binary file or use another encoding."
+            )
+        }
     }
 
     suspend fun writeText(projectDirectoryName: String, relativePath: String, content: String) = withContext(Dispatchers.IO) {
@@ -175,6 +206,84 @@ class ProjectFileService(context: Context) {
         val target = PathSafety.resolveWithin(root, relativePath)
         require(target.isFile) { "Not a file: $relativePath" }
         target.writeText(content, Charsets.UTF_8)
+    }
+
+    /**
+     * Move a file/folder inside the project (Phase 3 explorer). [destRelative]
+     * is the full destination path (parent must exist or be creatable).
+     * Refuses overwrites and moving a folder into itself.
+     */
+    suspend fun move(projectDirectoryName: String, relativePath: String, destRelative: String): FileEntry =
+        withContext(Dispatchers.IO) {
+            val root = projectDir(projectDirectoryName)
+            val source = PathSafety.resolveWithin(root, relativePath)
+            require(source.exists()) { "Nothing to move: $relativePath" }
+            require(source.canonicalFile.path != root.canonicalFile.path) { "Cannot move the project root" }
+            val dest = PathSafety.resolveWithin(root, destRelative)
+            require(!dest.exists()) { "Destination already exists: $destRelative" }
+            val relSource = PathSafety.relativeTo(root, source)
+            val relDest = PathSafety.relativeTo(root, dest)
+            require(!(source.isDirectory && relDest.startsWith("$relSource/"))) {
+                "Cannot move a folder into itself"
+            }
+            dest.parentFile?.mkdirs()
+            val moved = source.renameTo(dest) || try {
+                if (source.isDirectory) {
+                    source.copyRecursively(dest, overwrite = false)
+                } else {
+                    source.copyTo(dest, overwrite = false)
+                }
+                true
+            } catch (e: Exception) {
+                false
+            }
+            require(moved) { "Move failed (cross-filesystem copy may have partially run — check the explorer)" }
+            if (dest.exists() && source.exists() && source.canonicalFile.path != dest.canonicalFile.path) {
+                // renameTo failed path: copy succeeded, remove the original.
+                try { PathSafety.deleteWithin(root, source) } catch (_: Exception) { }
+            }
+            entryFor(root, dest)
+        }
+
+    /** Bounded project-wide text search for the Phase 3 editor search panel. */
+    suspend fun searchText(
+        projectDirectoryName: String,
+        query: String,
+        caseSensitive: Boolean = true,
+        maxResults: Int = 200
+    ): List<ProjectSearchHit> = withContext(Dispatchers.IO) {
+        if (query.isBlank()) return@withContext emptyList()
+        val root = projectDir(projectDirectoryName)
+        val needle = if (caseSensitive) query else query.lowercase()
+        val hits = mutableListOf<ProjectSearchHit>()
+        root.walkTopDown()
+            .onEnter { dir -> dir == root || dir.name !in PathSafety.IGNORED_NAMES }
+            .filter { it.isFile && !PathSafety.isBinaryFile(it) && it.name !in PathSafety.IGNORED_NAMES }
+            .take(2_000)
+            .forEach { file ->
+                if (hits.size >= maxResults) return@forEach
+                if (file.length() > PathSafety.MAX_EDITABLE_FILE_BYTES) return@forEach
+                val text = try {
+                    decodeTextStrict(file.readBytes(), file.name)
+                } catch (_: Exception) {
+                    return@forEach
+                }
+                text.lineSequence().forEachIndexed { index, line ->
+                    val haystack = if (caseSensitive) line else line.lowercase()
+                    val at = haystack.indexOf(needle)
+                    if (at >= 0 && hits.size < maxResults) {
+                        hits.add(
+                            ProjectSearchHit(
+                                relativePath = PathSafety.relativeTo(root, file),
+                                line = index + 1,
+                                column = at + 1,
+                                snippet = line.trim().take(160)
+                            )
+                        )
+                    }
+                }
+            }
+        hits
     }
 
     /** index.html content + its file:// base URL for the preview WebView, or null. */

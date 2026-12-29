@@ -70,6 +70,12 @@ app/
     domain/agent/ToolRegistry.kt           # schemas, approval policies, dispatch
     domain/agent/UnifiedDiff.kt            # unified diff format/apply (pure)
     domain/agent/AgentModels.kt            # events, plan steps, approval, config bounds
+    domain/terminal/SshRemoteEngine.kt     # Phase 3: JSch SSH (TOFU pinning, exec, forwards)
+    domain/git/GitEngine.kt                # Phase 3: JGit operations + secret-commit guard
+    domain/mcp/McpClient.kt                # Phase 3: MCP Streamable-HTTP JSON-RPC client
+    domain/preview/PreviewServer.kt        # Phase 3: loopback static preview server
+    domain/plugin/PluginManager.kt         # Phase 3: local plugin catalog + permissions
+    core/EditorLogic.kt                    # Phase 3: smart typing, folds, diagnostics (pure)
     domain/service/ProjectFileService.kt   # all project/file/ZIP operations (IO)
     ui/theme/Theme.kt                      # Deep Cosmic (dark-first, accent choice)
     ui/CodePilotApp.kt                     # shell + enum-screen navigation state
@@ -128,6 +134,8 @@ app/
 - **EditorTabEntity**: (projectId, relativePath) primary key, isPinned, lastOpenedAt.
 - **AgentRunEntity** (Phase 2): id, sessionId, projectId, agentProfileId, task, status
   (RUNNING/COMPLETED/FAILED/CANCELLED/INTERRUPTED), summary, startedAt, finishedAt.
+- **McpServerEntity** (Phase 3, Room v3): id, name, url, isEnabled, createdAt,
+  lastConnectedAt, lastError. MCP/Git/SSH secrets live only in ApiKeyStore.
 
 File/folder structure is **not** duplicated into Room; it is read from disk
 (`ProjectFileService.loadTree`) so external edits and ZIP export stay consistent.
@@ -151,3 +159,17 @@ manifest, and writes/deletes pause for user approval with a diff preview.
 No vendor CLI binary is ever installed or run on-device; API access is documented as
 exactly that — API access. See `docs/PHASE_1_REPORT.md`/`PHASE_2_REPORT.md` for the
 honest test status (no JDK/Android SDK existed in the build sandbox).
+
+
+**Phase 3 (implemented, not yet device-verified):** advanced editor (smart typing,
+folding, find/replace + project search, diagnostics, font/theme, strict UTF-8,
+explorer move), two-mode terminal (restricted local interpreter + JSch SSH remote
+with TOFU pinning), JGit-based Git tab (init/clone/status/diff/stage/commit with
+secret guard, branches, history, fetch/pull/push), tabbed browser + loopback
+preview server (+ SSH-forwarded remote preview), MCP Streamable-HTTP client with
+mandatory call confirmation, and a local plugin catalog (built-in mini-apps +
+imported sandboxed web plugins with a permission-gated bridge). Navigation gained
+a Tools hub. Two latent Phase 1/2 compile errors were found by static review and
+fixed (missing `agentRunDao()` accessor, missing `Button` import). See
+`docs/PHASE3_AUDIT.md` and `docs/PHASE3_TEST_REPORT.md` — the sandbox still has no
+JDK/Android SDK, so nothing has been compiled or run.
