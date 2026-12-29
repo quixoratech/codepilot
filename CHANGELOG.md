@@ -1,0 +1,50 @@
+# Changelog
+
+All notable changes to CodePilot AI are documented here.
+
+## [0.1.0] — 2026-12-29 — Phase 1 foundation + local IDE
+
+### Added
+
+- **Research & design docs**: `docs/ANTIGEM_RESEARCH.md` (upstream AntiGem, Agent,
+  Plugins, Mini Apps, Languages), `docs/LICENSING.md` (original implementation, MIT),
+  `docs/ARCHITECTURE.md`, `docs/ARM32_COMPATIBILITY.md`, `docs/PHASE_1_REPORT.md`.
+- **Android app foundation**: Gradle/Kotlin/Compose (Material 3) project, manual DI
+  (`AppContainer`), Deep Cosmic dark-first theme with accent choices, launcher icon,
+  bottom-navigation shell (Home/Projects/Agent/Settings + Workspace).
+- **Local IDE** (fully offline, Kotlin/Java only):
+  - Project create/list/open/delete with Web/Kotlin-notes/Empty templates; projects in
+    app-private storage with `.codepilot.json` metadata.
+  - File explorer: create file/folder, rename, delete with confirmation, expand/collapse.
+  - Multi-tab editor: line numbers, span-only offline syntax highlighting
+    (Kotlin/Java/JS/TS/Python/HTML/CSS), undo/redo, save + autosave, dirty state,
+    line/column readout, find & replace, unsaved-changes diff (LCS with size guard).
+  - HTML/CSS/JS preview via a single restricted WebView (no JS bridges).
+  - Streaming ZIP export + system share sheet; ignored folders excluded.
+  - Restricted local command interpreter (`ls/cat/grep/find/pwd`, path-confined) as a
+    domain service behind `ExecutionProvider` (no terminal UI in Phase 1).
+- **Persistence**: Room (`projects`, `chat_sessions`, `chat_messages`, `agent_profiles`,
+  `editor_tabs`) + DataStore settings. No API keys are stored in Phase 1.
+- **Agent UI shell**: provider profiles (OpenAI-compatible, Claude, OpenCode, Codex,
+  DeepSeek, Antigravity-compatible, remote execution), per-project chat sessions,
+  persisted messages, tool-activity panel, stop control. Sending a message returns an
+  honest “adapter in Phase 2” status — no fake AI output, no network calls.
+- **Provider interfaces**: `AIProvider`, `AgentBackend`, `AgentSessionHandle`,
+  `AgentTool`, `ExecutionProvider`, `WorkspaceProvider`, `GitProvider`, `PluginProvider`
+  with explicit `ProviderCapabilities`.
+- **ARM32 build configuration**: `armeabi-v7a` primary ABI filter (+ `arm64-v8a`
+  secondary), `minSdk 24`, no native libraries, no Termux/root/Linux requirement.
+- **Tests & verification**: JUnit unit tests for `PathSafety`, `TextSearch`/`TextDiff`,
+  `RestrictedShell` (written, **not yet run** — no JDK in the Phase 1 sandbox);
+  `scripts/verify_static.py` stdlib static verification (**231 checks, passing**).
+
+### Known limitations (Phase 1)
+
+- **No APK has been built yet** (no JDK/Android SDK/Gradle or dependency network in the
+  build sandbox; Gradle wrapper JAR must be generated on a dev machine). Compilation
+  and on-device behaviour are **NOT TESTED** — see `docs/PHASE_1_REPORT.md`.
+- Live AI adapters, Git/GitHub operations, remote terminal/Linux, MCP/plugins,
+  mini-apps, browser automation and Connect-to-PC are Phase 2/3 work.
+- Switching projects discards tabs with unsaved, not-yet-autosaved changes (save first);
+  re-opening the same project preserves its tabs.
+- Editor files are capped at 1 MiB; binary files cannot be opened as text.
