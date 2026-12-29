@@ -3,6 +3,7 @@ plugins {
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.compose.compiler)
     alias(libs.plugins.ksp)
+    alias(libs.plugins.kotlin.serialization)
 }
 
 android {
@@ -70,9 +71,10 @@ dependencies {
     implementation(libs.androidx.room.ktx)
     ksp(libs.androidx.room.compiler)
 
-    // Phase 1 intentionally has no networking stack in the APK: no provider
-    // calls are made yet. OkHttp/serialization join in Phase 2 with the
-    // first tested HTTPS adapter (declared in gradle/libs.versions.toml).
+    // Phase 2: HTTPS provider adapters (OkHttp) + JSON codec. All endpoints
+    // are user-configured; the local IDE still works with no network at all.
+    implementation(libs.okhttp)
+    implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.coroutines.android)
 

@@ -51,10 +51,10 @@ No such reuse has occurred in Phase 1.
 ## Credentials
 
 - No private credentials, API keys, or signing keys are embedded in source.
-- Phase 1 stores **no API keys at all**: only provider endpoint/model/display settings are
-  persisted (Room profile fields + DataStore preferences). Credential entry with encrypted
-  storage (Android Keystore) arrives with the Phase 2 adapters; no credential is embedded
-  in source, the APK, or commits.
+- Phase 1 stored no API keys. Phase 2 stores them AES-GCM-encrypted under an Android
+  Keystore key in app-private storage (`ApiKeyStore`); plaintext exists only in memory
+  and in the Authorization header to the user's own configured endpoint. No credential
+  is embedded in source, the APK, or commits, and keys are never shown back in the UI.
 
 ## Attribution
 

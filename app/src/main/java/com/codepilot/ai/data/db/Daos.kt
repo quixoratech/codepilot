@@ -90,3 +90,18 @@ interface EditorTabDao {
     @Query("DELETE FROM editor_tabs WHERE projectId = :projectId")
     suspend fun deleteForProject(projectId: String)
 }
+
+@Dao
+interface AgentRunDao {
+    @Query("SELECT * FROM agent_runs ORDER BY startedAt DESC LIMIT 50")
+    fun observeRecent(): Flow<List<AgentRunEntity>>
+
+    @Query("SELECT * FROM agent_runs WHERE status = 'RUNNING'")
+    suspend fun runningRuns(): List<AgentRunEntity>
+
+    @Query("SELECT * FROM agent_runs WHERE id = :id")
+    suspend fun getById(id: String): AgentRunEntity?
+
+    @Upsert
+    suspend fun upsert(run: AgentRunEntity)
+}

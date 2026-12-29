@@ -18,7 +18,7 @@ so Phase 2 can drop in tested provider adapters without restructuring.
 ┌───────────────┴──────────────────────────────────────────────┐
 │  AppContainer (manual DI — no Hilt)                            │
 │  ProjectFileService · Room DAOs · PreferencesRepository        │
-│  AgentBackend · ExecutionProvider · Workspace/Git/Plugin stubs │
+│  AgentOrchestrator · provider adapters · tools · stubs       │
 └───┬──────────────────┬────────────────────┬──────────────────┘
     │                  │                    │
 ┌───┴────────┐  ┌──────┴───────┐  ┌─────────┴──────────────────┐
@@ -56,9 +56,20 @@ app/
     editor/SyntaxHighlighter.kt            # span-only offline highlighting
     data/db/Entities.kt, Daos.kt, CodePilotDatabase.kt
     data/preferences/PreferencesRepository.kt   # DataStore settings (never API keys)
+    data/security/ApiKeyStore.kt           # Android Keystore AES-GCM key storage
     domain/model/Models.kt                 # ProjectInfo, FileEntry, AgentKind, chat models
     domain/provider/ProviderInterfaces.kt  # Part 7 interfaces + capability flags
-    domain/provider/Phase1Providers.kt     # honest not-connected backend + stubs
+    domain/provider/OpenAiAdapters.kt      # Chat Completions + Responses dialects
+    domain/provider/AnthropicAdapter.kt    # Anthropic Messages dialect
+    domain/provider/OpenCodeAdapter.kt     # OpenCode server (remote process) adapter
+    domain/provider/ProviderFactory.kt     # profile -> adapter, defaults, capability text
+    domain/provider/ProviderHttp.kt        # OkHttp streaming transport + URL policy
+    domain/provider/SseParser.kt, JsonExt.kt
+    domain/agent/AgentOrchestrator.kt      # bounded loop: inspect→plan→tools→diff→validate
+    domain/agent/FileToolEngine.kt         # backed-up file tools + rollback manifests
+    domain/agent/ToolRegistry.kt           # schemas, approval policies, dispatch
+    domain/agent/UnifiedDiff.kt            # unified diff format/apply (pure)
+    domain/agent/AgentModels.kt            # events, plan steps, approval, config bounds
     domain/service/ProjectFileService.kt   # all project/file/ZIP operations (IO)
     ui/theme/Theme.kt                      # Deep Cosmic (dark-first, accent choice)
     ui/CodePilotApp.kt                     # shell + enum-screen navigation state
@@ -93,7 +104,10 @@ app/
    ever pointed at the user's own project `index.html` (opened explicitly). JavaScript
    is enabled inside that preview sandbox because HTML/CSS/JS preview requires it;
    hardening continues in Phase 4. Cleartext traffic is disabled in the manifest, so
-   future provider endpoints must be HTTPS. No API keys are stored in Phase 1 at all.
+   future provider endpoints must be HTTPS (loopback/LAN endpoints the user
+   configures themselves are the one deliberate exception). Provider API keys
+   are encrypted with an Android Keystore key (Phase 2, `ApiKeyStore`) and are
+   never stored in Room/DataStore/logs.
 6. **Capability‑driven providers.** Every provider declares `ProviderCapabilities`
    (`supportsStreaming`, `supportsToolCalling`, `supportsSessionResume`,
    `supportsRemoteExecution`, `requiresNetwork`, `requiresApiKey`,
@@ -112,6 +126,8 @@ app/
 - **ChatMessageEntity**: id, sessionId, role (USER/ASSISTANT/SYSTEM/TOOL), content, toolName, createdAt.
 - **AgentProfileEntity**: id, kind, displayName, baseUrl, model, isEnabled, createdAt. *(No API key column.)*
 - **EditorTabEntity**: (projectId, relativePath) primary key, isPinned, lastOpenedAt.
+- **AgentRunEntity** (Phase 2): id, sessionId, projectId, agentProfileId, task, status
+  (RUNNING/COMPLETED/FAILED/CANCELLED/INTERRUPTED), summary, startedAt, finishedAt.
 
 File/folder structure is **not** duplicated into Room; it is read from disk
 (`ProjectFileService.loadTree`) so external edits and ZIP export stay consistent.
@@ -126,6 +142,12 @@ Defined in `domain/provider/`:
 - `ExecutionProvider` — Phase 1 implementation is the restricted local interpreter only.
 - `WorkspaceProvider` / `GitProvider` / `PluginProvider` — Phase 1 = honest unavailable stubs.
 
-Phase 1 ships the **interfaces, seeded profile kinds, chat UI and persistence**. Sending a
-message stores it and returns an honest "adapter arrives in Phase 2" assistant/tool
-activity — no fake AI output, no network calls, no mock completions.
+**Phase 2 (implemented, not yet device-verified):** `AgentOrchestrator` runs a bounded
+loop (inspect → plan → tools → review diff → validate → report) over provider-independent
+`ChatTurnRequest`s. Adapters: Chat Completions (OpenAI/DeepSeek/bridges, SSE),
+Responses (Codex-compatible), Anthropic Messages, and OpenCode-server HTTP.
+File tools are confined to the project, every mutation is backed up with a rollback
+manifest, and writes/deletes pause for user approval with a diff preview.
+No vendor CLI binary is ever installed or run on-device; API access is documented as
+exactly that — API access. See `docs/PHASE_1_REPORT.md`/`PHASE_2_REPORT.md` for the
+honest test status (no JDK/Android SDK existed in the build sandbox).

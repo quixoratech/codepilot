@@ -19,6 +19,8 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,6 +47,7 @@ fun SettingsScreen(
     var baseUrl by remember(profile?.id) { mutableStateOf(profile?.baseUrl.orEmpty()) }
     var model by remember(profile?.id) { mutableStateOf(profile?.model.orEmpty()) }
     var enabled by remember(profile?.id) { mutableStateOf(profile?.isEnabled ?: false) }
+    var apiKeyInput by remember(profile?.id) { mutableStateOf("") }
 
     LazyColumn(
         modifier = modifier.fillMaxSize().padding(16.dp),
@@ -95,6 +98,34 @@ fun SettingsScreen(
                     checked = state.settings.confirmBeforeDelete,
                     onCheckedChange = { viewModel.setConfirmBeforeDelete(it) }
                 )
+                SettingSwitchRow(
+                    title = "Agent: ask before file changes",
+                    body = "Pause for your approval (with diff) before creating, editing or patching files. Deletes always ask.",
+                    checked = state.settings.agentApprovalRequired,
+                    onCheckedChange = { viewModel.setAgentApprovalRequired(it) }
+                )
+                Text(
+                    "Max tool rounds per agent run: ${state.settings.agentMaxSteps}. Runs stop hard at this bound — no infinite loops.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(8, 16, 24).forEach { steps ->
+                        val selected = state.settings.agentMaxSteps == steps
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.clickable { viewModel.setAgentMaxSteps(steps) }
+                        ) {
+                            Text(
+                                steps.toString(),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
+                }
             }
         }
         item {
@@ -161,10 +192,48 @@ fun SettingsScreen(
                             onClick = { profile.let { viewModel.saveProfile(it.id, displayName, baseUrl, model, enabled) } },
                             modifier = Modifier.fillMaxWidth()
                         ) { Text("Save provider") }
+                        OutlinedTextField(
+                            value = apiKeyInput,
+                            onValueChange = { apiKeyInput = it },
+                            label = { Text("API key") },
+                            placeholder = { Text(if (state.hasApiKey) "Saved (encrypted) — enter to replace" else "Paste API key") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    viewModel.saveApiKey(profile.id, apiKeyInput)
+                                    apiKeyInput = ""
+                                },
+                                enabled = apiKeyInput.isNotBlank(),
+                                modifier = Modifier.weight(1f)
+                            ) { Text("Save key") }
+                            TextButton(
+                                onClick = { viewModel.clearApiKey(profile.id) },
+                                enabled = state.hasApiKey
+                            ) { Text("Clear key", color = MaterialTheme.colorScheme.error) }
+                        }
+                        Button(
+                            onClick = { viewModel.testConnection() },
+                            enabled = !state.connectionTestBusy,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(if (state.connectionTestBusy) "Testing connection…" else "Test connection")
+                        }
+                        state.connectionTestResult?.let { result ->
+                            Text(
+                                result,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (result.startsWith("OK")) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
+                            )
+                        }
                         Text(
-                            "Phase 1 stores only the endpoint and model name. API keys are never embedded in the app " +
-                                "and will use encrypted storage with the Phase 2 adapters. Cleartext (http://) traffic " +
-                                "is disabled in the manifest, so Phase 2 endpoints must be https.",
+                            "API keys are encrypted with an Android Keystore key and stored only in app-private " +
+                                "storage — never in Room/DataStore, logs, or the APK. They are sent only as auth " +
+                                "headers to the endpoint above. Public http:// endpoints are refused; https is " +
+                                "required except loopback/LAN addresses you configure yourself.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

@@ -62,7 +62,7 @@ cannot run its agents locally. CodePilot AI inverts the priority:
   SDK, and no network to Maven/Gradle/Google hosts, so an actual `assembleRelease` could not
   be run. The Gradle wrapper JAR/script are likewise absent because no Gradle installation
   exists here to generate them (`gradle/wrapper/gradle-wrapper.properties` pins Gradle 8.9;
-  generate the wrapper with `gradle wrapper` or Android Studio on a dev machine). See `docs/PHASE_1_REPORT.md` → "Build result" for the exact missing toolchain and
+  generate the wrapper with `gradle wrapper` or Android Studio on a dev machine). See `docs/PHASE_1_REPORT.md` / `docs/PHASE_2_REPORT.md` → "Build result" for the exact missing toolchain and
   what *was* verified (source structure, manifest, ABI config, Kotlin correctness review).
 - The build files are configured for a real armeabi‑v7a + arm64‑v8a build on a standard
   Android Studio / CI machine with JDK 17+ and the Android SDK. No ARM64‑only or 64‑bit

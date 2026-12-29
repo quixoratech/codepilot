@@ -72,3 +72,21 @@ data class EditorTabEntity(
     val isPinned: Boolean = false,
     val lastOpenedAt: Long
 )
+
+/**
+ * One autonomous agent run (Phase 2). Status is RUNNING | COMPLETED | FAILED |
+ * CANCELLED | INTERRUPTED (marked on startup when a previous PROCESS died
+ * mid-run, enabling honest interrupted-session recovery messaging).
+ */
+@Entity(tableName = "agent_runs", indices = [Index(value = ["sessionId"]), Index(value = ["startedAt"])])
+data class AgentRunEntity(
+    @PrimaryKey val id: String,
+    val sessionId: String,
+    val projectId: String?,
+    val agentProfileId: String,
+    val task: String,
+    val status: String,
+    val summary: String = "",
+    val startedAt: Long,
+    val finishedAt: Long = 0L
+)

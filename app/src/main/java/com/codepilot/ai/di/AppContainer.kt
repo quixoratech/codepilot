@@ -3,7 +3,9 @@ package com.codepilot.ai.di
 import android.content.Context
 import com.codepilot.ai.data.db.CodePilotDatabase
 import com.codepilot.ai.data.preferences.PreferencesRepository
+import com.codepilot.ai.data.security.ApiKeyStore
 import com.codepilot.ai.domain.provider.AgentBackend
+import com.codepilot.ai.domain.provider.ProviderHttp
 import com.codepilot.ai.domain.provider.ExecutionProvider
 import com.codepilot.ai.domain.provider.GitProvider
 import com.codepilot.ai.domain.provider.NotYetConnectedAgentBackend
@@ -14,6 +16,9 @@ import com.codepilot.ai.domain.provider.UnavailablePluginProvider
 import com.codepilot.ai.domain.provider.UnavailableWorkspaceProvider
 import com.codepilot.ai.domain.provider.WorkspaceProvider
 import com.codepilot.ai.domain.service.ProjectFileService
+import okhttp3.OkHttpClient
+import java.io.File
+import java.util.concurrent.TimeUnit
 
 /**
  * Manual dependency injection (no Hilt): one container created by
@@ -26,6 +31,25 @@ class AppContainer(context: Context) {
     val database: CodePilotDatabase = CodePilotDatabase.getInstance(appContext)
     val preferences: PreferencesRepository = PreferencesRepository(appContext)
     val projectFiles: ProjectFileService = ProjectFileService(appContext)
+
+    /** Encrypted (Android Keystore) API-key storage — keys never touch Room/DataStore. */
+    val apiKeys: ApiKeyStore = ApiKeyStore(appContext)
+
+    /** Rollback backups for agent file tools (<patchId>/files/... + manifest.json). */
+    val backupsRoot: File = File(appContext.filesDir, "codepilot_backups").apply { mkdirs() }
+
+    /** Scratch workspace root for agent runs with no project open (tools stay confined here). */
+    val agentScratchDir: File = File(appContext.filesDir, "agent_scratch").apply { mkdirs() }
+
+    val providerHttp: ProviderHttp = ProviderHttp(
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            // Socket read timeout = idle gap between streamed chunks, not total time.
+            .readTimeout(180, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .build()
+    )
 
     /** Phase 1 shell backend; Phase 2 registers real HTTPS adapters here. */
     val agentBackend: AgentBackend = NotYetConnectedAgentBackend()

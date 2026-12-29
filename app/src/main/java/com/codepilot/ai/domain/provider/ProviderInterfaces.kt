@@ -34,15 +34,76 @@ data class ChatRequest(
 
 sealed interface AiChunk {
     data class Text(val text: String) : AiChunk
-    data class ToolCall(val name: String, val argumentsJson: String) : AiChunk
+    /** Provider reasoning output (e.g. DeepSeek reasoning_content). Shown as thinking, never as the answer. */
+    data class Thinking(val text: String) : AiChunk
+    data class ToolCall(val name: String, val argumentsJson: String, val id: String? = null) : AiChunk
     data object Done : AiChunk
     data class Error(val message: String) : AiChunk
 }
+
+/** One function/tool invocation produced by a model, in provider-independent form. */
+data class ToolCallData(
+    val id: String,
+    val name: String,
+    val argumentsJson: String
+)
+
+enum class UnifiedRole { SYSTEM, USER, ASSISTANT, TOOL }
+
+/**
+ * Provider-independent conversation message. TOOL messages carry [toolCallId]
+ * (and [toolName]) linking them to the ASSISTANT message's [toolCalls].
+ */
+data class UnifiedMessage(
+    val role: UnifiedRole,
+    val content: String = "",
+    val toolCalls: List<ToolCallData> = emptyList(),
+    val toolCallId: String? = null,
+    val toolName: String? = null
+)
+
+/** JSON-Schema for one tool, as a JSON string so adapters can embed it verbatim. */
+data class ToolSpec(
+    val name: String,
+    val description: String,
+    val parametersJson: String
+)
+
+/** One model turn in the orchestrator loop: full context + available tools. */
+data class ChatTurnRequest(
+    val systemPrompt: String,
+    val messages: List<UnifiedMessage>,
+    val tools: List<ToolSpec> = emptyList()
+)
+
+data class ConnectionResult(
+    val success: Boolean,
+    val message: String,
+    val httpCode: Int? = null
+)
+
+/** Provider/transport failure. [retryable] is true only for transient faults safe to retry once. */
+class ProviderException(
+    message: String,
+    val retryable: Boolean = false,
+    val httpCode: Int? = null
+) : Exception(message)
 
 interface AIProvider {
     val kind: AgentKind
     val capabilities: ProviderCapabilities
     fun chat(request: ChatRequest): Flow<AiChunk>
+
+    /**
+     * Multi-turn streaming turn used by the Phase 2 orchestrator. Adapters emit
+     * zero or more Text/Thinking chunks, any completed ToolCall chunks, then Done.
+     * Throws [ProviderException] on transport/HTTP failures (Error chunks are for
+     * in-band provider errors the adapter chooses to surface softly).
+     */
+    fun streamTurn(request: ChatTurnRequest): Flow<AiChunk>
+
+    /** Cheap reachability/auth probe. Must perform a real request; never fabricate success. */
+    suspend fun testConnection(): ConnectionResult
 }
 
 interface AgentSessionHandle {

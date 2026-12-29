@@ -11,9 +11,10 @@ import androidx.room.RoomDatabase
         ChatSessionEntity::class,
         ChatMessageEntity::class,
         AgentProfileEntity::class,
-        EditorTabEntity::class
+        EditorTabEntity::class,
+        AgentRunEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class CodePilotDatabase : RoomDatabase() {
@@ -33,7 +34,11 @@ abstract class CodePilotDatabase : RoomDatabase() {
                     context.applicationContext,
                     CodePilotDatabase::class.java,
                     "codepilot.db"
-                ).build().also { instance = it }
+                )
+                    // Pre-release schema (no shipped installs to preserve): a
+                    // destructive upgrade is acceptable for Phase 2's new table.
+                    .fallbackToDestructiveMigration()
+                    .build().also { instance = it }
             }
     }
 }

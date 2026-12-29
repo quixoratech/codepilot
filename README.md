@@ -4,11 +4,14 @@ An **ARM32-first Android autonomous coding IDE**, inspired by the architecture a
 workflows of [AntiGem](https://github.com/antigem/antigem) and reimplemented originally
 for devices like the MediaTek Helio G50 (ARMv8 CPU, **32-bit Android userspace**, ~3 GB RAM).
 
-> **Phase 1 status:** the local IDE, agent UI shell, persistence and ARM32 build
-> configuration are implemented in source. **No APK has been built yet** — the sandbox
-> used for this phase had no JDK/Android SDK and no network to Google/Maven/Gradle
-> (see `docs/PHASE_1_REPORT.md` for the exact build/testing evidence). Build it with the
-> instructions below; do not treat any feature as device-verified until tested there.
+> **Phase 2 status:** the autonomous agent engine (orchestrator, provider adapters for
+> Chat Completions / Responses / Anthropic Messages / OpenCode-server, approval-gated
+> backed-up file tools with rollback), unified streaming chat, encrypted API-key
+> storage and session recovery are implemented in source. **No APK has been built and
+> no live provider has been called yet** — the sandbox has no JDK/Android SDK and no
+> dependency network (see `docs/PHASE_1_REPORT.md` / `docs/PHASE_2_REPORT.md`).
+> Build and test with the instructions below; do not treat any feature as
+> device- or provider-verified until tested there.
 
 ## What works offline in Phase 1 (implemented in code)
 
@@ -26,11 +29,14 @@ for devices like the MediaTek Helio G50 (ARMv8 CPU, **32-bit Android userspace**
 - **Restricted local shell (domain layer)** — whitelisted `ls/cat/grep/find/pwd`
   confined to the project. There is no terminal UI in Phase 1 and it is **not** a Linux
   distribution.
-- **Agent UI shell (Phase 1)** — provider profiles for OpenAI-compatible, Claude,
-  OpenCode, Codex, DeepSeek, Antigravity-compatible and remote execution kinds; chat
-  history and sessions persisted locally; tool-activity visibility; stop control.
-  Sending a message honestly reports that live adapters arrive in Phase 2 — **no AI
-  requests are made and no fake answers are generated in Phase 1.**
+- **Autonomous agent (Phase 2)** — bounded orchestrator (inspect → plan → tools →
+  review diff → validate → report, hard step/timeout bounds, one retry on transient
+  failures), streaming unified chat across OpenAI-compatible / DeepSeek / Claude /
+  Codex-compatible (Responses) / OpenCode-server / bridge profiles, project-scoped
+  file tools with backups + rollback, approval prompts with diffs for writes/deletes,
+  task plan + execution timeline, API keys encrypted in the Android Keystore, a real
+  "Test connection" probe, and interrupted-run recovery marking. Vendor CLIs are
+  **never** run on-device; OpenCode/Antigravity go through user-run servers/bridges.
 - **Settings** — Deep Cosmic accent colour, reduced motion, autosave and
   delete-confirmation toggles, provider endpoint/model fields (no API keys are
   stored in Phase 1).
@@ -89,10 +95,10 @@ scripts/verify_static.py   Stdlib-only static verification (231 checks)
 
 ## Roadmap (controlled phases — not started early)
 
-- **Phase 1 (this):** research, foundation, local IDE, editor, preview, database,
-  agent shell, ARM32 build configuration. ← *current*
-- **Phase 2:** autonomous agent core — unified chat, first tested HTTPS provider
-  adapters, tools with approval, planning/diffs/rollback, session history.
+- **Phase 1:** research, foundation, local IDE, editor, preview, database,
+  agent shell, ARM32 build configuration. ✔
+- **Phase 2 (this):** autonomous agent core — unified chat, HTTPS provider adapters,
+  tools with approval, planning/diffs/rollback, session history. ← *current, unbuilt*
 - **Phase 3:** Git/GitHub, remote Linux workspace + terminal UI, MCP, plugins,
   mini-apps, browser-agent bridge, Connect-to-PC.
 - **Phase 4:** performance/security audit, compatibility testing, fixes, release.

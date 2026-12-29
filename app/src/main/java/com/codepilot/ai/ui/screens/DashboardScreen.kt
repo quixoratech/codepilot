@@ -109,12 +109,12 @@ fun DashboardScreen(
             SectionCard("Phase 1 scope — honest status") {
                 InfoRow("Local IDE (editor, preview, ZIP)", "Ready, offline")
                 InfoRow("Agent profiles configured", "$enabledProfiles enabled of ${state.profiles.size}")
-                InfoRow("AI chat execution", "Phase 2 (shell only today)")
+                InfoRow("AI agent engine", "Phase 2 (bounded, approval-gated)")
                 InfoRow("Git / plugins / remote Linux", "Phase 3")
                 Text(
-                    "Nothing in Phase 1 pretends to be a working AI engine or a Linux distribution. " +
-                        "The agent screen is a real UI + data model whose backend reports " +
-                        "“not connected yet” instead of inventing output.",
+                    "Phase 2 adds a bounded autonomous agent (inspect → plan → tools → diff → validate) " +
+                        "with approval prompts and rollback. Live providers need your own endpoint/API key " +
+                        "configured in Settings; nothing is sent anywhere until you run a task.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

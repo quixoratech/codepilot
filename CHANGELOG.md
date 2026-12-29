@@ -2,6 +2,40 @@
 
 All notable changes to CodePilot AI are documented here.
 
+## [0.2.0] — unreleased — Phase 2 autonomous agent engine
+
+### Added
+
+- **Agent orchestrator** (`domain/agent/AgentOrchestrator.kt`): bounded loop with hard
+  tool-round cap, per-turn timeouts, one pre-output retry, context pruning,
+  cancellation, and a visible plan (understand → inspect → plan → execute → review →
+  validate → report). Sessions/runs persist in Room v2 (`agent_runs`); runs left
+  RUNNING by process death are marked INTERRUPTED on launch with a chat note.
+- **File tools with backups/rollback** (`FileToolEngine`, `ToolRegistry`,
+  `UnifiedDiff`): list/read/search/create/edit/delete/rename/mkdir/inspect/diff/
+  apply-patch/rollback/validate — path-confined, size-capped, multi-file patches
+  verified before writing, every mutation backed up with a manifest for rollback.
+- **Provider adapters**: Chat Completions + SSE (OpenAI/DeepSeek/bridges), Responses
+  (Codex-compatible), Anthropic Messages, OpenCode-server HTTP; unified
+  `ChatTurnRequest`/`AiChunk` model; real `testConnection()` probes. No vendor CLI
+  is ever executed on-device.
+- **Approval safety flow**: writes/deletes pause with a diff preview
+  (approve/reject), execution timeline + tool activity, streaming drafts,
+  thinking output, Stop/Resume.
+- **Credentials**: API keys encrypted via Android Keystore AES-GCM
+  (`data/security/ApiKeyStore.kt`); never in Room/DataStore/logs/UI.
+- **Settings**: approval toggle, max-tool-rounds bound (8/16/24), per-profile
+  API-key save/clear + connection test.
+- **Tests**: UnifiedDiff, FileToolEngine (incl. rollback), provider parsing/URL
+  policy, and orchestrator tests with a scripted fake provider — **written, not run**
+  (no JDK in the sandbox). Static verification now 381 checks passing.
+
+### Not yet done / not tested
+
+- No APK built, no live provider called, no device run (see
+  `docs/PHASE_2_REPORT.md`). Git/GitHub, remote terminal/Linux, MCP/plugins,
+  mini-apps and Connect-to-PC remain Phase 3.
+
 ## [0.1.0] — 2026-12-29 — Phase 1 foundation + local IDE
 
 ### Added

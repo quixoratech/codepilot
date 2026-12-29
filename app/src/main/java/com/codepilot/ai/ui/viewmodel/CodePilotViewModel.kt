@@ -21,13 +21,30 @@ import com.codepilot.ai.domain.model.MessageRole
 import com.codepilot.ai.domain.model.ProjectInfo
 import com.codepilot.ai.domain.model.ProjectTemplate
 import com.codepilot.ai.domain.model.ToolActivityUi
+import com.codepilot.ai.data.db.AgentRunEntity
+import com.codepilot.ai.domain.agent.AgentEvent
+import com.codepilot.ai.domain.agent.AgentOrchestrator
+import com.codepilot.ai.domain.agent.AgentPlan
+import com.codepilot.ai.domain.agent.AgentRunStatus
+import com.codepilot.ai.domain.agent.ApprovalRequest
+import com.codepilot.ai.domain.agent.FileToolEngine
+import com.codepilot.ai.domain.agent.OrchestratorConfig
+import com.codepilot.ai.domain.agent.PlanStep
+import com.codepilot.ai.domain.agent.ToolRegistry
 import com.codepilot.ai.domain.provider.AiChunk
+import com.codepilot.ai.domain.provider.ProviderFactory
+import com.codepilot.ai.domain.provider.UnifiedMessage
+import com.codepilot.ai.domain.provider.UnifiedRole
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 data class EditorTabUi(
@@ -43,6 +60,13 @@ data class EditorTabUi(
     val text: String get() = value.text
     val isDirty: Boolean get() = text != savedText
 }
+
+data class AgentTimelineEntry(
+    val label: String,
+    val detail: String,
+    val kind: String,
+    val at: Long
+)
 
 data class CodePilotUiState(
     val projects: List<ProjectInfo> = emptyList(),
@@ -62,6 +86,16 @@ data class CodePilotUiState(
     val settings: UserSettings = UserSettings(),
     val previewHtml: String? = null,
     val previewBaseUrl: String? = null,
+    val agentStatus: AgentRunStatus = AgentRunStatus.IDLE,
+    val currentTask: String? = null,
+    val planSteps: List<PlanStep> = AgentPlan.initial(),
+    val thinkingText: String = "",
+    val draftAssistantText: String = "",
+    val pendingApproval: ApprovalRequest? = null,
+    val timeline: List<AgentTimelineEntry> = emptyList(),
+    val connectionTestResult: String? = null,
+    val connectionTestBusy: Boolean = false,
+    val hasApiKey: Boolean = false,
     val exportedZipPath: String? = null,
     val exportedZipName: String? = null,
     val statusMessage: String? = null,
@@ -87,11 +121,40 @@ class CodePilotViewModel(private val container: AppContainer) : ViewModel() {
     private var sessionsJob: Job? = null
     private var messagesJob: Job? = null
     private var sendJob: Job? = null
+    private var approvalDeferred: CompletableDeferred<Boolean>? = null
     private val autosaveJobs = mutableMapOf<String, Job>()
 
     private val db get() = container.database
 
     init {
+        // Interrupted-session recovery: runs left RUNNING by process death are
+        // marked INTERRUPTED and noted in their chat (nothing auto-rolled-back).
+        viewModelScope.launch {
+            runCatching {
+                val now = System.currentTimeMillis()
+                db.agentRunDao().runningRuns().forEach { run ->
+                    db.agentRunDao().upsert(
+                        run.copy(
+                            status = AgentRunStatus.INTERRUPTED.name,
+                            summary = "Interrupted by process death (recovered on launch)",
+                            finishedAt = now
+                        )
+                    )
+                    db.chatMessageDao().insert(
+                        ChatMessageEntity(
+                            id = "msg-${UUID.randomUUID()}",
+                            sessionId = run.sessionId,
+                            role = MessageRole.SYSTEM.name,
+                            content = "Previous agent run was interrupted before finishing. " +
+                                "Changes made before the interruption are still on disk (with backups); " +
+                                "use Resume to continue the task from here.",
+                            createdAt = now
+                        )
+                    )
+                }
+            }
+        }
+
         viewModelScope.launch {
             container.preferences.settings.collect { settings ->
                 _state.update { it.copy(settings = settings) }
@@ -107,6 +170,14 @@ class CodePilotViewModel(private val container: AppContainer) : ViewModel() {
                         ?: profiles.firstOrNull { it.isEnabled }?.id
                         ?: profiles.firstOrNull()?.id
                     current.copy(profiles = profiles, selectedProfileId = selected)
+                }
+                selected?.let { pid ->
+                    viewModelScope.launch {
+                        val hasKey = withContext(Dispatchers.IO) { container.apiKeys.has(pid) }
+                        _state.update { current ->
+                            if (current.selectedProfileId == pid) current.copy(hasApiKey = hasKey) else current
+                        }
+                    }
                 }
             }
         }
@@ -669,7 +740,13 @@ class CodePilotViewModel(private val container: AppContainer) : ViewModel() {
     // ---------- Agent: profiles, sessions, chat shell ----------
 
     fun selectProfile(profileId: String) {
-        _state.update { it.copy(selectedProfileId = profileId) }
+        _state.update { it.copy(selectedProfileId = profileId, connectionTestResult = null) }
+        viewModelScope.launch {
+            val hasKey = withContext(Dispatchers.IO) { container.apiKeys.has(profileId) }
+            _state.update { current ->
+                if (current.selectedProfileId == profileId) current.copy(hasApiKey = hasKey) else current
+            }
+        }
     }
 
     fun saveProfile(profileId: String, displayName: String, baseUrl: String, model: String, enabled: Boolean) {
@@ -760,9 +837,61 @@ class CodePilotViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun sendMessage(rawText: String) {
-        val text = rawText.trim()
-        if (text.isBlank()) return
+        startAgentRun(rawText.trim(), insertUserMessage = true)
+    }
+
+    /** Re-run the last user task of the current chat from persisted history. */
+    fun resumeLastTask() {
+        val lastUser = _state.value.messages.lastOrNull { it.role == MessageRole.USER }
+        if (lastUser == null) {
+            _state.update { it.copy(errorMessage = "Nothing to resume yet — send a task first.") }
+            return
+        }
+        startAgentRun(lastUser.content, insertUserMessage = false)
+    }
+
+    fun decideApproval(approved: Boolean) {
+        approvalDeferred?.complete(approved)
+    }
+
+    fun saveApiKey(profileId: String, apiKey: String) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { container.apiKeys.put(profileId, apiKey) }
+            val hasKey = apiKey.isNotBlank()
+            _state.update { current ->
+                if (current.selectedProfileId == profileId) current.copy(hasApiKey = hasKey) else current
+            }
+            _state.update { it.copy(statusMessage = if (hasKey) "API key saved (encrypted on this device)" else "API key cleared") }
+        }
+    }
+
+    fun clearApiKey(profileId: String) = saveApiKey(profileId, "")
+
+    /** Real probe of the selected provider endpoint (HTTP request, honest result). */
+    fun testConnection() {
+        val profile = _state.value.selectedProfile ?: run {
+            _state.update { it.copy(connectionTestResult = "Select a provider profile first.") }
+            return
+        }
+        _state.update { it.copy(connectionTestBusy = true, connectionTestResult = null) }
+        viewModelScope.launch {
+            val apiKey = withContext(Dispatchers.IO) { container.apiKeys.get(profile.id) }.orEmpty()
+            val provider = ProviderFactory.create(profile, apiKey, container.providerHttp)
+            val result = provider.testConnection()
+            _state.update {
+                it.copy(
+                    connectionTestBusy = false,
+                    connectionTestResult = (if (result.success) "OK — " else "FAILED — ") + result.message +
+                        (result.httpCode?.let { code -> " (HTTP $code)" } ?: "")
+                )
+            }
+        }
+    }
+
+    private fun startAgentRun(taskText: String, insertUserMessage: Boolean) {
+        if (taskText.isBlank()) return
         sendJob?.cancel()
+        approvalDeferred?.cancel()
         sendJob = viewModelScope.launch {
             val profile = _state.value.selectedProfile
                 ?: _state.value.profiles.firstOrNull { it.isEnabled }
@@ -776,73 +905,266 @@ class CodePilotViewModel(private val container: AppContainer) : ViewModel() {
             val sessionId = existingSessionId ?: "session-${UUID.randomUUID()}"
             if (existingSessionId == null) {
                 db.chatSessionDao().upsert(
-                    ChatSessionEntity(sessionId, _state.value.selectedProjectId, profile.id, text.take(48), now, now)
+                    ChatSessionEntity(sessionId, _state.value.selectedProjectId, profile.id, taskText.take(48), now, now)
                 )
                 _state.update { it.copy(selectedSessionId = sessionId) }
                 loadMessages(sessionId)
             }
-            db.chatMessageDao().insert(
-                ChatMessageEntity("msg-${UUID.randomUUID()}", sessionId, MessageRole.USER.name, text, createdAt = now)
-            )
+            if (insertUserMessage) {
+                db.chatMessageDao().insert(
+                    ChatMessageEntity("msg-${UUID.randomUUID()}", sessionId, MessageRole.USER.name, taskText, createdAt = now)
+                )
+            }
             db.chatSessionDao().getById(sessionId)?.let { session ->
                 db.chatSessionDao().upsert(
                     session.copy(
-                        title = if (session.title == "New chat") text.take(48) else session.title,
+                        title = if (session.title == "New chat") taskText.take(48) else session.title,
                         updatedAt = now,
                         agentProfileId = profile.id
                     )
                 )
             }
-            addToolActivity("agent.send", "running (Phase 1 shell)", "kind=${profile.kind.name}, model=${profile.model.ifBlank { "(not set)" }}")
-            _state.update { it.copy(isAgentWorking = true) }
+            val history = db.chatMessageDao().observeForSession(sessionId).first().map { entity ->
+                val ui = entity.toUi()
+                when (ui.role) {
+                    MessageRole.USER -> UnifiedMessage(UnifiedRole.USER, content = ui.content)
+                    MessageRole.ASSISTANT -> UnifiedMessage(UnifiedRole.ASSISTANT, content = ui.content)
+                    MessageRole.TOOL -> UnifiedMessage(
+                        UnifiedRole.USER,
+                        content = "[tool result: ${ui.toolName.orEmpty()}] ${ui.content}"
+                    )
+                    MessageRole.SYSTEM -> UnifiedMessage(UnifiedRole.USER, content = "[system] ${ui.content}")
+                }
+            }
 
-            var assistantDraftId: String? = null
-            val assistantText = StringBuilder()
+            val project = _state.value.selectedProject
+            val engineRoot = project?.let {
+                container.projectFiles.projectRootFile(it.directoryName)
+            } ?: container.agentScratchDir
+            val engine = FileToolEngine(engineRoot, container.backupsRoot)
+            val registry = ToolRegistry(engine)
+            val apiKey = withContext(Dispatchers.IO) { container.apiKeys.get(profile.id) }.orEmpty()
+            val provider = ProviderFactory.create(profile, apiKey, container.providerHttp)
+
+            val settings = _state.value.settings
+            val orchestrator = AgentOrchestrator(
+                config = OrchestratorConfig(
+                    maxToolRounds = settings.agentMaxSteps,
+                    requireApprovalForWrites = settings.agentApprovalRequired
+                )
+            ) { approval ->
+                val deferred = CompletableDeferred<Boolean>()
+                approvalDeferred = deferred
+                _state.update { it.copy(pendingApproval = approval) }
+                try {
+                    deferred.await()
+                } finally {
+                    approvalDeferred = null
+                    _state.update { it.copy(pendingApproval = null) }
+                }
+            }
+
+            val runId = "run-${UUID.randomUUID()}"
+            val startedAt = System.currentTimeMillis()
+            db.agentRunDao().upsert(
+                AgentRunEntity(
+                    id = runId,
+                    sessionId = sessionId,
+                    projectId = project?.id,
+                    agentProfileId = profile.id,
+                    task = taskText,
+                    status = AgentRunStatus.RUNNING.name,
+                    startedAt = startedAt
+                )
+            )
+            _state.update {
+                it.copy(
+                    currentTask = taskText,
+                    agentStatus = AgentRunStatus.RUNNING,
+                    thinkingText = "",
+                    draftAssistantText = "",
+                    pendingApproval = null,
+                    planSteps = AgentPlan.initial(),
+                    timeline = emptyList(),
+                    isAgentWorking = true
+                )
+            }
+            addTimeline("run", "Started with ${profile.kind.label} in ${project?.name ?: "scratch workspace"}", "run")
+            addToolActivity("agent.send", "running", "kind=${profile.kind.name}, model=${profile.model.ifBlank { "(not set)" }}, project=${project?.name ?: "(scratch)"}")
+
+            var completedFinalText: String? = null
             try {
-                val handle = container.agentBackend.startSession(profile, sessionId, _state.value.selectedProjectId)
-                handle.send(text).collect { chunk ->
-                    when (chunk) {
-                        is AiChunk.Text -> {
-                            assistantText.append(chunk.text)
-                            val draftId = assistantDraftId ?: "msg-${UUID.randomUUID()}".also { assistantDraftId = it }
-                            db.chatMessageDao().insert(
-                                ChatMessageEntity(draftId, sessionId, MessageRole.ASSISTANT.name, assistantText.toString(), createdAt = System.currentTimeMillis())
-                            )
+                orchestrator.runTask(taskText, history, provider, registry).collect { event ->
+                    when (event) {
+                        is AgentEvent.StatusChanged -> _state.update { it.copy(agentStatus = event.status) }
+                        is AgentEvent.Thinking -> _state.update {
+                            it.copy(thinkingText = (it.thinkingText + event.text).takeLast(4_000))
                         }
-                        is AiChunk.ToolCall -> {
-                            addToolActivity(chunk.name, "reported", chunk.argumentsJson.take(160))
-                            db.chatMessageDao().insert(
-                                ChatMessageEntity("msg-${UUID.randomUUID()}", sessionId, MessageRole.TOOL.name, chunk.argumentsJson, toolName = chunk.name, createdAt = System.currentTimeMillis())
-                            )
+                        is AgentEvent.TextDelta -> _state.update {
+                            it.copy(draftAssistantText = it.draftAssistantText + event.text)
                         }
-                        is AiChunk.Error -> {
-                            addToolActivity("provider.check", "unavailable", chunk.message.take(160))
-                            db.chatMessageDao().insert(
-                                ChatMessageEntity("msg-${UUID.randomUUID()}", sessionId, MessageRole.ASSISTANT.name, chunk.message, createdAt = System.currentTimeMillis())
-                            )
+                        is AgentEvent.PlanUpdated -> _state.update { it.copy(planSteps = event.steps) }
+                        is AgentEvent.ToolStarted -> {
+                            addTimeline(event.name, event.detail, "tool-running")
+                            addToolActivity(event.name, "running", event.detail)
                         }
-                        AiChunk.Done -> Unit
+                        is AgentEvent.ToolFinished -> {
+                            val kind = if (event.success) "tool-ok" else "tool-failed"
+                            val patchNote = event.patchId?.let { " · patch $it" } ?: ""
+                            addTimeline(event.name, "${event.detail}$patchNote", kind)
+                            addToolActivity(event.name, if (event.success) "ok" else "failed", event.detail)
+                            if (event.success && event.changedFiles.isNotEmpty()) {
+                                refreshTree()
+                                reloadOpenTabsAfterAgentChange(event.changedFiles)
+                            }
+                        }
+                        is AgentEvent.ApprovalRequested -> {
+                            addTimeline("approval", event.request.detail, "approval")
+                            addToolActivity("approval", "waiting", event.request.detail)
+                        }
+                        is AgentEvent.DiffProduced -> {
+                            addTimeline("diff", "${event.files.joinToString(", ")} · patch ${event.patchId}", "diff")
+                            addToolActivity("diff", "produced", event.files.joinToString(", "))
+                        }
+                        is AgentEvent.Completed -> {
+                            completedFinalText = event.finalText
+                            db.chatMessageDao().insert(
+                                ChatMessageEntity(
+                                    "msg-${UUID.randomUUID()}", sessionId, MessageRole.ASSISTANT.name,
+                                    event.finalText, createdAt = System.currentTimeMillis()
+                                )
+                            )
+                            db.agentRunDao().upsert(
+                                AgentRunEntity(
+                                    runId, sessionId, project?.id, profile.id, taskText,
+                                    AgentRunStatus.COMPLETED.name, event.summary, startedAt, System.currentTimeMillis()
+                                )
+                            )
+                            addTimeline("completed", event.summary, "completed")
+                        }
+                        is AgentEvent.Failed -> {
+                            db.chatMessageDao().insert(
+                                ChatMessageEntity(
+                                    "msg-${UUID.randomUUID()}", sessionId, MessageRole.ASSISTANT.name,
+                                    "Agent run failed: ${event.message}", createdAt = System.currentTimeMillis()
+                                )
+                            )
+                            db.agentRunDao().upsert(
+                                AgentRunEntity(
+                                    runId, sessionId, project?.id, profile.id, taskText,
+                                    AgentRunStatus.FAILED.name, event.message, startedAt, System.currentTimeMillis()
+                                )
+                            )
+                            addTimeline("failed", event.message, "failed")
+                        }
+                        AgentEvent.Cancelled -> addTimeline("cancelled", "Run cancelled", "cancelled")
                     }
                 }
+                if (completedFinalText != null) refreshTree()
             } catch (e: CancellationException) {
-                addToolActivity("agent.send", "stopped", "Stopped by user")
-                _state.update { it.copy(isAgentWorking = false) }
+                withContext(NonCancellable) {
+                    runCatching {
+                        db.agentRunDao().upsert(
+                            AgentRunEntity(
+                                runId, sessionId, project?.id, profile.id, taskText,
+                                AgentRunStatus.CANCELLED.name, "Cancelled by user", startedAt, System.currentTimeMillis()
+                            )
+                        )
+                        db.chatMessageDao().insert(
+                            ChatMessageEntity(
+                                "msg-${UUID.randomUUID()}", sessionId, MessageRole.SYSTEM.name,
+                                "Agent run cancelled by user. Any changes already applied stay on disk " +
+                                    "and can be rolled back from the tool log patch ids.",
+                                createdAt = System.currentTimeMillis()
+                            )
+                        )
+                    }
+                }
+                addTimeline("cancelled", "Run cancelled by user", "cancelled")
+                _state.update {
+                    it.copy(
+                        isAgentWorking = false,
+                        pendingApproval = null,
+                        agentStatus = AgentRunStatus.CANCELLED
+                    )
+                }
                 throw e
             } catch (e: Exception) {
                 db.chatMessageDao().insert(
-                    ChatMessageEntity("msg-${UUID.randomUUID()}", sessionId, MessageRole.ASSISTANT.name, "Agent error: ${e.message ?: e.javaClass.simpleName}", createdAt = System.currentTimeMillis())
+                    ChatMessageEntity(
+                        "msg-${UUID.randomUUID()}", sessionId, MessageRole.ASSISTANT.name,
+                        "Agent error: ${e.message ?: e.javaClass.simpleName}", createdAt = System.currentTimeMillis()
+                    )
                 )
+                db.agentRunDao().upsert(
+                    AgentRunEntity(
+                        runId, sessionId, project?.id, profile.id, taskText,
+                        AgentRunStatus.FAILED.name, e.message.orEmpty(), startedAt, System.currentTimeMillis()
+                    )
+                )
+                addTimeline("failed", e.message ?: e.javaClass.simpleName, "failed")
             } finally {
-                _state.update { it.copy(isAgentWorking = false) }
+                approvalDeferred = null
+                _state.update {
+                    it.copy(
+                        isAgentWorking = false,
+                        pendingApproval = null,
+                        draftAssistantText = if (completedFinalText != null) "" else it.draftAssistantText
+                    )
+                }
             }
         }
     }
 
     fun stopAgent() {
+        approvalDeferred?.cancel()
         sendJob?.cancel()
         sendJob = null
-        _state.update { it.copy(isAgentWorking = false) }
+        _state.update {
+            it.copy(
+                isAgentWorking = false,
+                pendingApproval = null,
+                agentStatus = AgentRunStatus.CANCELLED
+            )
+        }
         addToolActivity("agent.send", "stopped", "Stop requested")
+    }
+
+    /**
+     * Agent edits land on disk while the editor may hold the same file open.
+     * Non-dirty tabs reload silently; dirty tabs are kept and the user is
+     * warned, so an autosave can never silently clobber agent changes.
+     */
+    private fun reloadOpenTabsAfterAgentChange(changedFiles: List<String>) {
+        val project = _state.value.selectedProject ?: return
+        for (changed in changedFiles) {
+            val tab = _state.value.tabs.firstOrNull { it.relativePath == changed } ?: continue
+            if (tab.isDirty) {
+                _state.update {
+                    it.copy(statusMessage = "Agent changed ${tab.fileName}, which you have unsaved edits in — review before saving")
+                }
+                continue
+            }
+            viewModelScope.launch {
+                try {
+                    val text = container.projectFiles.readText(project.directoryName, changed)
+                    _state.update { current ->
+                        current.copy(tabs = current.tabs.map { open ->
+                            if (open.id == tab.id && !open.isDirty) {
+                                open.copy(value = androidx.compose.ui.text.input.TextFieldValue(text, androidx.compose.ui.text.TextRange(text.length)), savedText = text)
+                            } else open
+                        })
+                    }
+                } catch (_: Exception) {
+                    // File deleted/binary by agent: leave the tab as-is; the explorer refresh shows reality.
+                }
+            }
+        }
+    }
+
+    private fun addTimeline(label: String, detail: String, kind: String) {
+        val entry = AgentTimelineEntry(label, detail, kind, System.currentTimeMillis())
+        _state.update { it.copy(timeline = (it.timeline + entry).takeLast(60)) }
     }
 
     private fun addToolActivity(name: String, status: String, detail: String) {
@@ -856,6 +1178,8 @@ class CodePilotViewModel(private val container: AppContainer) : ViewModel() {
     fun setReducedMotion(value: Boolean) = viewModelScope.launch { container.preferences.setReducedMotion(value) }
     fun setAutosave(value: Boolean) = viewModelScope.launch { container.preferences.setAutosave(value) }
     fun setConfirmBeforeDelete(value: Boolean) = viewModelScope.launch { container.preferences.setConfirmBeforeDelete(value) }
+    fun setAgentApprovalRequired(value: Boolean) = viewModelScope.launch { container.preferences.setAgentApprovalRequired(value) }
+    fun setAgentMaxSteps(value: Int) = viewModelScope.launch { container.preferences.setAgentMaxSteps(value) }
 
     fun consumeStatusMessage() = _state.update { it.copy(statusMessage = null) }
     fun consumeErrorMessage() = _state.update { it.copy(errorMessage = null) }

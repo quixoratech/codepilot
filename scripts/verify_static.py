@@ -232,6 +232,61 @@ def check_icons():
               "icon may require material-icons-extended (not a dependency)")
 
 
+def check_phase2():
+    base = ROOT / "app/src/main/java/com/codepilot/ai"
+    expected = [
+        "domain/agent/AgentOrchestrator.kt",
+        "domain/agent/AgentModels.kt",
+        "domain/agent/FileToolEngine.kt",
+        "domain/agent/ToolRegistry.kt",
+        "domain/agent/UnifiedDiff.kt",
+        "domain/provider/OpenAiAdapters.kt",
+        "domain/provider/AnthropicAdapter.kt",
+        "domain/provider/OpenCodeAdapter.kt",
+        "domain/provider/ProviderFactory.kt",
+        "domain/provider/SseParser.kt",
+        "data/security/ApiKeyStore.kt",
+    ]
+    for rel in expected:
+        check(f"Phase 2 file exists: {rel}", (base / rel).exists())
+    orchestrator = (base / "domain/agent/AgentOrchestrator.kt").read_text(encoding="utf-8")
+    check("orchestrator enforces maxToolRounds bound", "maxToolRounds" in orchestrator and "toolRounds > config.maxToolRounds" in orchestrator)
+    check("orchestrator has approval gate", "WAITING_APPROVAL" in orchestrator)
+    agent_provider_text = ""
+    for path in (base / "domain/agent").glob("*.kt"):
+        agent_provider_text += path.read_text(encoding="utf-8")
+    for path in (base / "domain/provider").glob("*.kt"):
+        agent_provider_text += path.read_text(encoding="utf-8")
+    check("no Runtime.exec/ProcessBuilder in agent/provider code",
+          "Runtime.getRuntime" not in agent_provider_text and "ProcessBuilder" not in agent_provider_text)
+    keystore = (base / "data/security/ApiKeyStore.kt").read_text(encoding="utf-8")
+    check("API keys use Android Keystore AES-GCM", "AndroidKeyStore" in keystore and "AES/GCM/NoPadding" in keystore)
+    engine = (base / "domain/agent/FileToolEngine.kt").read_text(encoding="utf-8")
+    check("file tools record rollback backups", "rollbackPatch" in engine and "manifest.json" in engine)
+    check("credential store never logs keys", "Log." not in keystore)
+    # Honest-output guard: success-flavoured wording only allowed near error/failure.
+    for path in (base / "domain/provider").glob("*.kt"):
+        text = path.read_text(encoding="utf-8").lower()
+        bad = False
+        for phrase in ("successfully", "all done", "great news"):
+            idx = text.find(phrase)
+            if idx != -1:
+                window = text[max(0, idx - 120):idx + 40]
+                if "error" not in window and "fail" not in window:
+                    bad = True
+        check(f"no fake success wording in provider code: {path.name}", not bad)
+    for path in (base / "domain/agent").glob("*.kt"):
+        text = path.read_text(encoding="utf-8").lower()
+        bad = False
+        for phrase in ("successfully", "all done", "great news"):
+            idx = text.find(phrase)
+            if idx != -1:
+                window = text[max(0, idx - 120):idx + 40]
+                if "error" not in window and "fail" not in window:
+                    bad = True
+        check(f"no fake success wording in agent code: {path.name}", not bad)
+
+
 def main():
     check("app module exists (settings.gradle.kts includes :app)", (ROOT / "app/build.gradle.kts").exists())
     check_braces()
@@ -239,6 +294,7 @@ def main():
     check_xml_and_resources()
     check_gradle_catalog()
     check_icons()
+    check_phase2()
     print()
     if FAILURES:
         print(f"STATIC VERIFICATION FAILED: {len(FAILURES)} problem(s)")
