@@ -225,11 +225,12 @@ fun PluginsScreen(
         }
 
         SectionCard("Import a plugin") {
+            val selectedProject = state.selectedProject
             Text(
-                if (state.selectedProject == null) {
+                if (selectedProject == null) {
                     "Open a project first: plugins import from a folder inside the open project (default: plugins/my-plugin)."
                 } else {
-                    "Import from a folder inside “${state.selectedProject.name}” (project-relative path). The folder must contain manifest.json."
+                    "Import from a folder inside “${selectedProject.name}” (project-relative path). The folder must contain manifest.json."
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
