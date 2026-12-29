@@ -82,7 +82,7 @@ class McpClient(private val httpClient: OkHttpClient) {
         withContext(Dispatchers.IO) {
             ensureInitialized(server)
             val args = try {
-                ProviderJson.parseToJsonElement(argumentsJson.ifBlank { "{}" }) as? JsonObject
+                ProviderJson.lenient.parseToJsonElement(argumentsJson.ifBlank { "{}" }) as? JsonObject
                     ?: throw McpException("Tool arguments must be a JSON object")
             } catch (e: McpException) {
                 throw e
