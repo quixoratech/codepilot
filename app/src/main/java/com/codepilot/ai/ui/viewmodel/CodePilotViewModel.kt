@@ -884,7 +884,7 @@ class CodePilotViewModel(private val container: AppContainer) : ViewModel() {
         _state.update { current ->
             current.copy(
                 tabs = current.tabs.map { t ->
-                    if (t.id == tab.id) t.copy(value = TextFieldValue(tab.text, TextRange(range))) else t
+                    if (t.id == tab.id) t.copy(value = TextFieldValue(tab.text, TextRange(range.first, range.last + 1))) else t
                 },
                 editorFindStatus = "Line $line · $total match(es) in file"
             )

@@ -1,6 +1,7 @@
 package com.codepilot.ai.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -103,7 +104,7 @@ fun TerminalScreen(
                 Surface(
                     shape = RoundedCornerShape(999.dp),
                     color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
-                    modifier = Modifier.then(modeChipClick { viewModel.setTerminalMode(mode) })
+                    modifier = Modifier.modeChipClick { viewModel.setTerminalMode(mode) }
                 ) {
                     Text(
                         label,
@@ -343,4 +344,4 @@ private fun RemoteConfigCard(state: CodePilotUiState, viewModel: CodePilotViewMo
 }
 
 private fun Modifier.modeChipClick(onClick: () -> Unit): Modifier =
-    this.then(androidx.compose.foundation.clickable(onClick = onClick))
+    this.then(clickable(onClick = onClick))
