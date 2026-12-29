@@ -77,7 +77,7 @@ class ApiKeyStore(context: Context) {
         }
         return try {
             val plaintext = decryptLocked(file.readBytes())
-            val element = Json.parseToJsonElement(plaintext.decodeToString(Charsets.UTF_8)) as? JsonObject
+            val element = Json.parseToJsonElement(String(plaintext, Charsets.UTF_8)) as? JsonObject
             val map = mutableMapOf<String, String>()
             element?.forEach { (key, value) ->
                 (value as? JsonPrimitive)?.contentOrNull?.let { map[key] = it }

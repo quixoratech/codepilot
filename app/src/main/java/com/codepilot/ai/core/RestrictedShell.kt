@@ -110,12 +110,12 @@ object RestrictedShell {
                     if (args.size < 2) return ShellResult(cwdRelative, "Usage: grep <pattern> <file-or-directory>", 2)
                     val pattern = args[0]
                     val target = resolve(args[1])
-                    val files = if (target.isDirectory) {
+                    val files: Sequence<java.io.File> = if (target.isDirectory) {
                         target.walkTopDown()
                             .onEnter { dir -> dir == target || dir.name !in PathSafety.IGNORED_NAMES }
                             .filter { it.isFile && !PathSafety.isBinaryFile(it) && it.name !in PathSafety.IGNORED_NAMES }
                             .take(200)
-                    } else listOf(target)
+                    } else sequenceOf(target)
                     val hits = mutableListOf<String>()
                     for (file in files) {
                         if (!file.isFile || file.length() > PathSafety.MAX_EDITABLE_FILE_BYTES) continue

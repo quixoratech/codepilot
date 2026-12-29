@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.booleanOrNull
@@ -220,7 +221,7 @@ class ToolRegistry(private val engine: FileToolEngine) {
     }
 
     private fun schema(
-        props: JsonObject.() -> Unit = {},
+        props: JsonObjectBuilder.() -> Unit = {},
         required: List<String> = emptyList()
     ): String = buildJsonObject {
         put("type", JsonPrimitive("object"))
