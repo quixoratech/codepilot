@@ -4,13 +4,14 @@ An **ARM32-first Android autonomous coding IDE**, inspired by the architecture a
 workflows of [AntiGem](https://github.com/antigem/antigem) and reimplemented originally
 for devices like the MediaTek Helio G50 (ARMv8 CPU, **32-bit Android userspace**, ~3 GB RAM).
 
-> **Phase 4 (final) status:** integration/performance/security audit complete,
-> release configuration done (v1.0.0, signing hooks, R8, artifact names
-> `CodePilotAI-arm32-release.apk`/`-debug.apk`). All Phases 1–4 features are
-> implemented in source and statically verified (564 checks), but **still NOT
-> compiled or device-verified** — the build sandbox has no JDK/Android SDK, so
-> no APK exists yet and no runtime claim is made (see `docs/TEST_REPORT.md` and
-> `docs/BUILD_AND_INSTALL.md` for exact build/sign/install steps).
+> **Phase 4 (final) status:** integration/performance/security audit complete.
+> **GitHub Actions now builds the app end-to-end** (`.github/workflows/android-build.yml`):
+> 80/80 unit tests pass; `CodePilotAI-arm32-debug.apk` (signed) and
+> `CodePilotAI-arm32-release.apk` (unsigned until signing secrets are added) are
+> built and downloadable as run artifacts — no PC needed
+> (see `docs/GITHUB_ACTIONS_BUILD.md`). Both APKs are verified armeabi-v7a +
+> arm64-v8a (aapt2). On-device runtime behaviour remains **unverified** until
+> the smoke checklist in `docs/BUILD_AND_INSTALL.md` is run on a real phone.
 >
 > **Phase 2 status:** the autonomous agent engine (orchestrator, provider adapters for
 > Chat Completions / Responses / Anthropic Messages / OpenCode-server, approval-gated

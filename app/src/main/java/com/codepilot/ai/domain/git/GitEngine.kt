@@ -22,8 +22,8 @@ import java.io.File
  *  - Nothing commits automatically: the UI shows the staged set first and the
  *    user explicitly confirms.
  *
- * HONEST STATUS: implemented against the JGit 6.8 API but NOT yet compiled or
- * run (no JDK in the build sandbox). Treat as experimental until `./gradlew` runs.
+ * HONEST STATUS: compiled and unit-tested in CI (GitHub Actions, JGit 6.8);
+ * on-device behaviour still unverified — see docs/GITHUB_ACTIONS_BUILD.md.
  */
 class GitEngine {
 

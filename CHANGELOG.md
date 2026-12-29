@@ -27,9 +27,24 @@ All notable changes to CodePilot AI are documented here.
 
 ### Status
 
-Source-complete; **no APK built yet** (no JDK/Android SDK in the authoring
-sandbox) — see `docs/BUILD_AND_INSTALL.md`. NOT production-ready until the
-first successful build + device pass.
+Source-complete, and now **built end-to-end in GitHub Actions**
+(`docs/GITHUB_ACTIONS_BUILD.md`): 80/80 unit tests pass, debug APK signed,
+release APK built (unsigned until signing secrets are configured), both
+APKs aapt2-verified for armeabi-v7a + arm64-v8a. NOT production-ready until
+the on-device smoke pass in `docs/BUILD_AND_INSTALL.md` succeeds.
+
+### CI bring-up fixes (first real compilations)
+
+- Version catalog `desugar_jdk_libs` version-ref mismatch.
+- JSch: `com.jcraft.jsch:jsch` relocated on Maven Central → maintained fork
+  `com.github.mwiede:jsch:0.2.26`; `TofuHostKeyRepository` rewritten to the
+  real `HostKeyRepository` interface.
+- APK renaming via finalize task (AGP 8.7 variant API unusable from Kotlin DSL).
+- ~15 Kotlin compile fixes (imports, receivers, smart casts, TextRange,
+  Sequence typing) and JUnit 4 `assertTrue` argument-order fixes in tests.
+- `GitEngine.diffFile` reimplemented without `DiffFormatter` (cannot format
+  working-tree diffs in JGit); release signing attached only when credentials
+  exist.
 
 ## [0.3.0] — unreleased — Phase 3 advanced IDE features
 

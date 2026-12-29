@@ -1,21 +1,23 @@
 # Test Report (Phase 4)
 
-## What was actually executed in this environment
-- `python3 scripts/verify_static.py` — **564 checks, all PASS** this phase
-  (structural source verification: wiring, security guards, contracts, docs;
-  NOT a substitute for compilation or runtime tests).
-- Toolchain probe every phase: no `java`/`gradle`/`kotlinc` found anywhere;
-  `ANDROID_HOME` unset; dependency hosts unreachable (HTTP 000 / TLS failures).
-  **Therefore: no compilation, no unit-test execution, no emulator/device run,
-  no APK, no live provider/SSH/Git/MCP interaction has occurred.** Nothing below
-  claims otherwise.
+## What was actually executed
+- **GitHub Actions (`.github/workflows/android-build.yml`)**: full compile,
+  **80/80 unit tests pass**, debug + release APKs build and are aapt2/apksigner
+  verified — latest green run 52548421885
+  (https://github.com/quixoratech/codepilot/actions/runs/52548421885).
+  See `docs/GITHUB_ACTIONS_BUILD.md` for the fix history this took.
+- `python3 scripts/verify_static.py` — **567 checks, all PASS** (structural
+  source verification; complement to, not substitute for, compilation).
+- Still NOT done anywhere: emulator/device execution, live provider/SSH/Git/MCP
+  interaction. On-device behaviour remains unverified.
 
 ## Unit tests written but NOT RUN (80 tests / 13 files, JUnit 4)
 Phase 1 (15): core utilities/store logic. Phase 2 (26): UnifiedDiff(5),
 FileToolEngine(9), ProviderParsing(7), Orchestrator(5). Phase 3 (40):
 EditorLogic(15), RestrictedShellPhase3(7), PreviewServer(3), McpProtocol(6),
 PluginManifest(5), GitEngine(4).
-Run with: `./gradlew testDebugUnitTest` on a JDK 17 + SDK machine.
+Run with: `./gradlew testDebugUnitTest` on a JDK 17 + SDK machine — **now
+actually executed in CI: 80/80 pass** (run 52548421885).
 
 ## Manual/acceptance testing still REQUIRED (first build)
 Use the 9-step smoke checklist in BUILD_AND_INSTALL.md. Expected compile-fix
@@ -33,8 +35,8 @@ async-tab polling in `openSearchHit`. None block 1.0 source release; all are
 device-pass fixes.
 
 ## Acceptance mapping (criteria from the Phase 4 brief)
-- Builds: **not yet possible here** — commands + signing documented; source is build-ready modulo first-compile fixes.
-- ARM32 ABI verified: configuration-level only (see ARM32_RELEASE_VERIFICATION.md); binary evidence pending first build.
+- Builds: **yes** — debug + release assemble via GitHub Actions (and locally with JDK 17 + SDK 35); release signed only when secrets are configured.
+- ARM32 ABI verified: **yes at binary level** (aapt2 native-code + packaged armeabi-v7a .so slices; see ARM32_RELEASE_VERIFICATION.md). Device launch still pending.
 - App launches/core features work: **unproven** until first device run.
 - Critical crashes fixed: static-review bugs fixed this phase (8 hardening items); runtime crashes unknown until run.
 - Security addressed/documented: yes (SECURITY_AUDIT.md, 3 mediums fixed).
@@ -42,5 +44,7 @@ device-pass fixes.
 - No fake integrations; no essential paid dependency; offline-capable core;
   limitations documented: yes (KNOWN_LIMITATIONS.md).
 
-**Verdict: source-complete 1.0.0, NOT production-ready.** First successful
-`assembleRelease` + smoke pass is the gate for any stronger claim.
+**Verdict: builds green in CI (tests 80/80, debug+release APKs verified), still
+NOT production-ready.** The gate for any stronger claim is the on-device smoke
+pass in BUILD_AND_INSTALL.md (launch, editor, agent with a real provider key,
+SSH/Git/MCP against real servers).

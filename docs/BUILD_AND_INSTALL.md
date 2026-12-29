@@ -1,11 +1,13 @@
 # Build and Install
 
-## Current status (honest)
-**No APK exists yet.** The environment used to author Phases 1–4 has no JDK,
-no Android SDK, and no reachable dependency hosts, so nothing has been compiled.
-The project is source-complete and statically verified (564 checks); your first
-local build may surface small compile fixes — that is expected and documented
-in TEST_REPORT.md. Nothing below fabricates a build result.
+## Current status (updated: CI build working)
+**APKs are built by GitHub Actions** — see `docs/GITHUB_ACTIONS_BUILD.md` for
+download instructions (no PC needed) and the verified results of run
+52548421885 (80/80 unit tests pass; debug APK signed; release APK built
+unsigned). The local-build instructions below remain valid for anyone with a
+JDK 17 + Android SDK 35 machine. Nothing here fabricates a build result:
+device runtime behaviour is still unverified until the smoke checklist below
+is run on a real phone.
 
 ## Prerequisites
 - JDK 17, Android SDK platform 35 + build-tools 35 (Android Studio Ladybug+ or CLI sdk-tools).

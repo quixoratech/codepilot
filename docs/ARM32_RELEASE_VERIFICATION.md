@@ -1,9 +1,14 @@
 # ARM32 Release Verification
 
 Target: Android 14, ARMv8 CPU with **32-bit (armeabi-v7a) userspace**, limited RAM/storage.
-**Status of evidence below: configuration-level verification only.** No APK exists
-yet (build sandbox has no JDK/Android SDK — see BUILD_AND_INSTALL.md), so binary-level
-claims are marked UNVERIFIED and the exact commands to produce evidence are given.
+**Status: binary-level evidence collected from CI-built APKs** (GitHub Actions
+run 52548421885, `.github/workflows/android-build.yml`). aapt2 badging of both
+APKs reports `native-code: 'arm64-v8a' 'armeabi-v7a'`, and the APKs physically
+contain `lib/armeabi-v7a/libandroidx.graphics.path.so` (7,252 bytes) and
+`lib/armeabi-v7a/libdatastore_shared_counter.so` (4,416 bytes) alongside the
+arm64-v8a variants — i.e. the armeabi-v7a slices needed by a 32-bit-userspace
+device are present and package `com.codepilot.ai` v1.0.0 (code 1) targets SDK 35.
+Device launch itself remains UNVERIFIED (no emulator/device in CI).
 
 ## Configuration evidence (verified in source this phase)
 - `app/build.gradle.kts`: `applicationId = com.codepilot.ai`, `minSdk = 24`,
@@ -25,11 +30,13 @@ claims are marked UNVERIFIED and the exact commands to produce evidence are give
 | JGit 6.8 (Git) | No | Pure Java (+slf4j-api). Needs core-library desugaring (enabled). |
 | desugar_jdk_libs 2.1.4 | No (runtime JAR of Java APIs) | Dexed into the APK; not a `.so`. |
 
-Conclusion: **no mandatory ARM64-only dependency exists in the build**. The app
-must launch on armeabi-v7a userspace; anything heavier (Python/Node/compilers)
-is routed to the optional SSH remote mode and is never required for launch or
-core IDE function (verified by code structure: no `System.loadLibrary` calls
-anywhere in `app/src/main/java` — grep-verified this phase).
+Conclusion: **no mandatory ARM64-only dependency exists in the build**, and the
+CI-built APKs confirm both ABI slices are packaged (see status note above). The
+only native libraries present are AndroidX's own `libandroidx.graphics.path.so`
+and DataStore's `libdatastore_shared_counter.so`, published for armeabi-v7a as
+well as arm64-v8a. Anything heavier (Python/Node/compilers) is routed to the
+optional SSH remote mode and is never required for launch or core IDE function
+(no `System.loadLibrary` calls anywhere in `app/src/main/java` — grep-verified).
 
 ## Feature behaviour when unavailable on ARM32 (by construction)
 - Local terminal: interpreted Kotlin whitelist; `python`/`node` → honest
@@ -52,6 +59,7 @@ aapt2 dump badging app/build/outputs/apk/release/CodePilotAI-arm32-release.apk |
 adb install -r app/build/outputs/apk/release/CodePilotAI-arm32-release.apk
 adb shell am start -W -n com.codepilot.ai/.MainActivity
 ```
-Until those run, "ARM32-verified" must not be claimed beyond the configuration
-evidence above. In particular the Okio-native question in the table must be
-settled by step 1's listing.
+Steps 1–2 above have now been run in CI (run 52548421885, logged in the
+`CodePilotAI-build-logs` artifact): the `lib/` listing shows only
+armeabi-v7a+arm64-v8a slices of the two AndroidX libraries and badging reports
+both ABIs. Step 3 (install + launch on a real 32-bit device) remains outstanding.
