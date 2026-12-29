@@ -108,7 +108,9 @@ androidComponents {
             else -> null
         }
         if (outName != null) {
-            variant.outputs.forEach { output -> output.outputFileName.set(outName) }
+            variant.outputs.forEach { output ->
+                (output as com.android.build.api.variant.ApkVariantOutput).outputFileName.set(outName)
+            }
         }
     }
 }
