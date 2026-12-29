@@ -3,7 +3,6 @@ package com.codepilot.ai.domain.git
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.eclipse.jgit.api.Git
-import org.eclipse.jgit.diff.DiffFormatter
 import org.eclipse.jgit.lib.Ref
 import org.eclipse.jgit.revwalk.RevCommit
 import org.eclipse.jgit.transport.UsernamePasswordCredentialsProvider
@@ -139,26 +138,119 @@ class GitEngine {
         val repoDir = discoverRepository(root)
             ?: throw GitException("No Git repository found at or above ${root.name}")
         Git.open(repoDir).use { git ->
+            val repo = git.repository
             val repoRel = relativeToRepo(repoDir, root, path)
-            val out = ByteArrayOutputStream()
-            val formatter = DiffFormatter(out)
-            formatter.setRepository(git.repository)
-            formatter.setContext(3)
             val entries = git.diff().setCached(staged).call()
                 .filter { it.newPath == repoRel || it.oldPath == repoRel }
-            entries.forEach { formatter.format(it) }
-            formatter.flush()
-            val text = out.toString("UTF-8")
-            if (text.isNotBlank()) return@withContext text
-            // Untracked (or staged-added already covered above): show contents.
-            val file = File(root, path)
-            val status = git.status().call()
-            if (repoRel in status.untracked && file.isFile && file.length() <= 64 * 1024) {
-                "Untracked file (not yet added to Git):\n" + file.readText(Charsets.UTF_8).take(8000)
+            if (entries.isEmpty()) {
+                // Untracked (or staged-added already covered above): show contents.
+                val file = File(root, path)
+                val status = git.status().call()
+                if (repoRel in status.untracked && file.isFile && file.length() <= 64 * 1024) {
+                    "Untracked file (not yet added to Git):\n" + file.readText(Charsets.UTF_8).take(8000)
+                } else {
+                    "(no diff for $path)"
+                }
             } else {
-                "(no diff for $path)"
+                // NOTE: JGit's DiffFormatter.format(entry) cannot render
+                // working-tree diffs — the new-side blob id is a hash of the
+                // worktree file that is NOT in the object store, so it throws
+                // MissingObjectException (CI-proven). We therefore resolve
+                // old/new contents ourselves and render unified hunks.
+                val oldBytes = if (staged) headBlobBytes(repo, repoRel) else indexBlobBytes(repo, repoRel)
+                val newBytes = if (staged) {
+                    indexBlobBytes(repo, repoRel)
+                } else {
+                    val f = File(root, path)
+                    if (f.isFile) f.readBytes() else null
+                }
+                renderUnifiedDiff(repoRel, oldBytes, newBytes)
             }
         }
+    }
+
+    private fun headBlobBytes(repo: org.eclipse.jgit.lib.Repository, repoRel: String): ByteArray? {
+        val head = repo.resolve("HEAD") ?: return null
+        val tw = org.eclipse.jgit.treewalk.TreeWalk(repo)
+        tw.isRecursive = true
+        tw.filter = org.eclipse.jgit.treewalk.filter.PathFilter.create(repoRel)
+        tw.addTree(head)
+        if (!tw.next()) return null
+        val id = tw.getObjectId(0) ?: return null
+        return repo.newObjectReader().use { it.open(id).bytes }
+    }
+
+    private fun indexBlobBytes(repo: org.eclipse.jgit.lib.Repository, repoRel: String): ByteArray? {
+        val id = repo.index.entries.firstOrNull { it.pathString == repoRel }?.objectId ?: return null
+        return repo.newObjectReader().use { it.open(id).bytes }
+    }
+
+    private fun isBinary(bytes: ByteArray): Boolean =
+        bytes.asSequence().take(8192).any { it == 0.toByte() }
+
+    /** Minimal unified-diff renderer (3 context lines) over [TextDiff] line diffs. */
+    private fun renderUnifiedDiff(repoRel: String, oldBytes: ByteArray?, newBytes: ByteArray?): String {
+        val sb = StringBuilder()
+        sb.append("diff --git a/$repoRel b/$repoRel\n")
+        if ((oldBytes != null && isBinary(oldBytes)) || (newBytes != null && isBinary(newBytes))) {
+            sb.append("Binary files a/$repoRel and b/$repoRel differ\n")
+            return sb.toString()
+        }
+        sb.append(if (oldBytes == null) "--- /dev/null\n" else "--- a/$repoRel\n")
+        sb.append(if (newBytes == null) "+++ /dev/null\n" else "+++ b/$repoRel\n")
+        val oldText = oldBytes?.let { String(it, Charsets.UTF_8) }.orEmpty()
+        val newText = newBytes?.let { String(it, Charsets.UTF_8) }.orEmpty()
+        if (oldText.length > 1_000_000 || newText.length > 1_000_000) {
+            sb.append("(diff omitted: file too large for inline diff)\n")
+            return sb.toString()
+        }
+        val lines = com.codepilot.ai.core.TextDiff.diffLines(oldText, newText)
+        val ctx = 3
+        val changed = lines.indices.filter { lines[it].kind != com.codepilot.ai.core.DiffLineKind.CONTEXT }
+        if (changed.isEmpty()) return sb.toString()
+        val hunks = mutableListOf<Pair<Int, Int>>()
+        var hunkStart = maxOf(0, changed.first() - ctx)
+        var prev = changed.first()
+        for (idx in changed.drop(1)) {
+            if (idx - prev > 2 * ctx + 1) {
+                hunks.add(hunkStart to minOf(lines.lastIndex, prev + ctx))
+                hunkStart = idx - ctx
+            }
+            prev = idx
+        }
+        hunks.add(hunkStart to minOf(lines.lastIndex, prev + ctx))
+        for ((s, e) in hunks) {
+            var oldBefore = 0
+            var newBefore = 0
+            for (i in 0 until s) {
+                when (lines[i].kind) {
+                    com.codepilot.ai.core.DiffLineKind.CONTEXT -> { oldBefore++; newBefore++ }
+                    com.codepilot.ai.core.DiffLineKind.REMOVED -> oldBefore++
+                    com.codepilot.ai.core.DiffLineKind.ADDED -> newBefore++
+                }
+            }
+            var oldCount = 0
+            var newCount = 0
+            for (i in s..e) {
+                when (lines[i].kind) {
+                    com.codepilot.ai.core.DiffLineKind.CONTEXT -> { oldCount++; newCount++ }
+                    com.codepilot.ai.core.DiffLineKind.REMOVED -> oldCount++
+                    com.codepilot.ai.core.DiffLineKind.ADDED -> newCount++
+                }
+            }
+            val oldPos = if (oldCount == 0) oldBefore else oldBefore + 1
+            val newPos = if (newCount == 0) newBefore else newBefore + 1
+            sb.append("@@ -$oldPos,$oldCount +$newPos,$newCount @@\n")
+            for (i in s..e) {
+                val prefix = when (lines[i].kind) {
+                    com.codepilot.ai.core.DiffLineKind.CONTEXT -> " "
+                    com.codepilot.ai.core.DiffLineKind.REMOVED -> "-"
+                    com.codepilot.ai.core.DiffLineKind.ADDED -> "+"
+                }
+                sb.append(prefix).append(lines[i].text).append('\n')
+            }
+        }
+        return sb.toString()
     }
 
     private fun relativeToRepo(repoDir: File, root: File, path: String): String {
