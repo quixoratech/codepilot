@@ -4,8 +4,12 @@ import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.net.Uri
 import android.webkit.JavascriptInterface
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -289,8 +293,37 @@ private fun PluginHostScreen(
     val bridge = remember(manifest, projectRoot) {
         PluginBridge(context, manifest, projectRoot)
     }
+    val pluginDir = info.directory
     val webView = remember(info.id) {
         WebView(context).apply {
+            // Phase 4 hardening: a plugin page may only load resources from
+            // its own folder over file://. Navigation to any other URL
+            // (file paths elsewhere, http/https pages or scripts) is blocked,
+            // so a plugin cannot escape its sandbox via a remote script or
+            // an out-of-folder file read.
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(
+                    view: WebView?,
+                    request: WebResourceRequest?
+                ): Boolean {
+                    val url = request?.url?.toString().orEmpty()
+                    val dir = pluginDir
+                    return dir == null || !isPluginHostUrlAllowed(url, dir)
+                }
+
+                override fun shouldInterceptRequest(
+                    view: WebView?,
+                    request: WebResourceRequest?
+                ): WebResourceResponse? {
+                    val url = request?.url?.toString().orEmpty()
+                    val dir = pluginDir
+                    return if (dir != null && isPluginHostUrlAllowed(url, dir)) {
+                        null // let WebView load it normally
+                    } else {
+                        WebResourceResponse("text/plain", "UTF-8", "".byteInputStream())
+                    }
+                }
+            }
             settings.javaScriptEnabled = true
             settings.allowFileAccess = true
             settings.allowContentAccess = false
@@ -342,6 +375,19 @@ private fun PluginHostScreen(
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
+}
+
+/** True only for file:// URLs inside the plugin's own folder. */
+private fun isPluginHostUrlAllowed(url: String, pluginDir: File): Boolean {
+    val uri = try {
+        Uri.parse(url)
+    } catch (_: Exception) {
+        return false
+    }
+    if (uri.scheme != "file") return false
+    val path = uri.path ?: return false
+    val base = pluginDir.canonicalFile.path
+    return path == base || path.startsWith("$base/")
 }
 
 /**

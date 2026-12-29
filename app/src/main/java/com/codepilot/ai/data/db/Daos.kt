@@ -57,6 +57,13 @@ interface ChatMessageDao {
     @Query("SELECT * FROM chat_messages WHERE sessionId = :sessionId ORDER BY createdAt ASC")
     fun observeForSession(sessionId: String): Flow<List<ChatMessageEntity>>
 
+    /** Latest [limit] messages, ascending — Phase 4 pagination for long chats. */
+    @Query(
+        "SELECT * FROM (SELECT * FROM chat_messages WHERE sessionId = :sessionId " +
+            "ORDER BY createdAt DESC LIMIT :limit) ORDER BY createdAt ASC"
+    )
+    fun observeRecentForSession(sessionId: String, limit: Int): Flow<List<ChatMessageEntity>>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(message: ChatMessageEntity)
 

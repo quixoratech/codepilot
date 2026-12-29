@@ -313,6 +313,13 @@ fun AgentScreen(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                if (state.messagesHasMore) {
+                    item(key = "load-older-messages") {
+                        OutlinedButton(onClick = { viewModel.loadOlderMessages() }) {
+                            Text("Load older messages")
+                        }
+                    }
+                }
                 items(state.messages, key = { it.id }) { message ->
                     MessageBubble(
                         roleLabel = when (message.role) {

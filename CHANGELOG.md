@@ -2,6 +2,35 @@
 
 All notable changes to CodePilot AI are documented here.
 
+## [1.0.0] — unreleased — Phase 4 final integration, audit & release prep
+
+### Added
+
+- **Release configuration**: versionName `1.0.0`; guarded release signing
+  (`keystore.properties`/env, git-ignored); R8 minification + resource shrinking
+  for release with keep rules (Room/serialization/JSch/JGit); stable artifact
+  names `CodePilotAI-arm32-release.apk` / `CodePilotAI-arm32-debug.apk`;
+  Android 12+ splash-screen theming.
+- **Docs**: `PHASE4_FINAL_AUDIT`, `FINAL_ARCHITECTURE`, `FEATURE_STATUS`,
+  `ARM32_RELEASE_VERIFICATION`, `PERFORMANCE_REPORT`, `SECURITY_AUDIT`,
+  `TEST_REPORT`, `BUILD_AND_INSTALL`, `KNOWN_LIMITATIONS`.
+
+### Fixed / hardened
+
+- `allowBackup=false` (no backup of secret-bearing data); explicit network
+  security config (cleartext only on loopback).
+- Plugin WebView navigation/interception locked to the plugin's own folder.
+- Chat history pagination (latest 200 + load-older); agent completion/failure
+  messages list actually-changed files; Git status refresh after agent edits.
+- ApiKeyStore in-memory cache; syntax-highlighter 256 KiB cap; diagnostics
+  threshold 64 KiB; browser live-WebView cap of 3.
+
+### Status
+
+Source-complete; **no APK built yet** (no JDK/Android SDK in the authoring
+sandbox) — see `docs/BUILD_AND_INSTALL.md`. NOT production-ready until the
+first successful build + device pass.
+
 ## [0.3.0] — unreleased — Phase 3 advanced IDE features
 
 ### Added

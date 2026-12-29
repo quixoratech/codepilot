@@ -93,11 +93,17 @@ fun BrowserScreen(
         }
     }
 
-    // Destroy WebViews for closed tabs.
-    LaunchedEffect(state.browserTabs) {
+    // Destroy WebViews for closed tabs, and cap live renderers (Phase 4
+    // perf: each WebView is a Chromium renderer — on low-end devices keep at
+    // most 3 alive; evicted tabs reload fresh when revisited).
+    LaunchedEffect(state.browserTabs, state.activeBrowserTabId) {
         val ids = state.browserTabs.map { it.id }.toSet()
         webViews.keys.filter { it !in ids }.forEach { id ->
             webViews.remove(id)?.destroy()
+        }
+        while (webViews.size > 3) {
+            val eldest = webViews.keys.firstOrNull { it != state.activeBrowserTabId } ?: break
+            webViews.remove(eldest)?.destroy()
         }
     }
 

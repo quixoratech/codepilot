@@ -341,6 +341,42 @@ def check_phase3():
     check("agentRunDao accessor declared (Phase 2 latent bug)", "abstract fun agentRunDao()" in db)
 
 
+def check_phase4():
+    base = ROOT / "app/src/main/java/com/codepilot/ai"
+    manifest = (ROOT / "app/src/main/AndroidManifest.xml").read_text(encoding="utf-8")
+    check("backup disabled (no secret-bearing backup)", 'android:allowBackup="false"' in manifest)
+    check("network security config wired", 'android:networkSecurityConfig="@xml/network_security_config"' in manifest)
+    nsc = ROOT / "app/src/main/res/xml/network_security_config.xml"
+    nsc_text = nsc.read_text(encoding="utf-8") if nsc.exists() else ""
+    check("cleartext denied except explicit loopback",
+          'cleartextTrafficPermitted="false"' in nsc_text and "127.0.0.1" in nsc_text and "localhost" in nsc_text)
+    so_files = [p for p in ROOT.rglob("*.so") if ".git" not in p.parts]
+    check("no bundled native libraries in repo", len(so_files) == 0, str(so_files[:3]))
+    plugins_screen = (base / "ui/screens/PluginsScreen.kt").read_text(encoding="utf-8")
+    check("plugin WebView navigation locked to plugin folder",
+          "shouldInterceptRequest" in plugins_screen and "isPluginHostUrlAllowed" in plugins_screen)
+    check("plugin bridge permission-gated", "PluginBridgePolicy.isAllowed" in plugins_screen)
+    browser = (base / "ui/screens/BrowserScreen.kt").read_text(encoding="utf-8")
+    check("browser caps live WebViews on low-end devices", "webViews.size > 3" in browser)
+    check("browser refuses certificate errors", "onReceivedSslError" in browser and "handler?.cancel()" in browser)
+    keystore = (base / "data/security/ApiKeyStore.kt").read_text(encoding="utf-8")
+    check("key store caches decrypted map", "cachedMap" in keystore)
+    highlighter = (base / "app/src/main/java/com/codepilot/ai/editor/SyntaxHighlighter.kt") if False else (base / "editor/SyntaxHighlighter.kt")
+    check("highlighter large-file cap", "262_144" in highlighter.read_text(encoding="utf-8"))
+    vm = (base / "ui/viewmodel/CodePilotViewModel.kt").read_text(encoding="utf-8")
+    check("chat history windowed (pagination)", "messagesHasMore" in vm and "loadOlderMessages" in vm)
+    check("agent completion lists changed files", "Files changed:" in vm)
+    gradle = (ROOT / "app/build.gradle.kts").read_text(encoding="utf-8")
+    check("versionName 1.0.0", 'versionName = "1.0.0"' in gradle)
+    check("release signing config present", 'create("release")' in gradle and "keystore.properties" in gradle)
+    check("release minification enabled", "isMinifyEnabled = true" in gradle)
+    check("release artifact name", "CodePilotAI-arm32-release.apk" in gradle)
+    themes = (ROOT / "app/src/main/res/values/themes.xml").read_text(encoding="utf-8")
+    check("splash screen attrs", "windowSplashScreenBackground" in themes)
+    proguard = (ROOT / "app/proguard-rules.pro").read_text(encoding="utf-8")
+    check("R8 keeps for JSch/JGit/serialization", "com.jcraft.jsch" in proguard and "org.eclipse.jgit" in proguard and "serializer" in proguard)
+
+
 def main():
     check("app module exists (settings.gradle.kts includes :app)", (ROOT / "app/build.gradle.kts").exists())
     check_braces()
@@ -350,6 +386,7 @@ def main():
     check_icons()
     check_phase2()
     check_phase3()
+    check_phase4()
     print()
     if FAILURES:
         print(f"STATIC VERIFICATION FAILED: {len(FAILURES)} problem(s)")

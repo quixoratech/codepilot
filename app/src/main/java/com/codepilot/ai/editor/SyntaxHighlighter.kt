@@ -65,6 +65,10 @@ object SyntaxHighlighter {
 
     fun highlight(text: String, extension: String, palette: EditorPalette = COSMIC): AnnotatedString {
         if (text.isEmpty()) return AnnotatedString(text)
+        // Phase 4 perf guard: regex spanning a very large file on every
+        // keystroke is wasteful on low-end devices; render plain beyond
+        // 256 KiB (editing/cursor behaviour is unaffected — spans only).
+        if (text.length > 262_144) return AnnotatedString(text)
         val language = languageGroup(extension)
         val builder = AnnotatedString.Builder(text)
 

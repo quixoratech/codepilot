@@ -59,9 +59,22 @@ class ApiKeyStore(context: Context) {
         }
     }
 
+    // Phase 4 perf: decrypted map is cached in memory (process-lifetime)
+    // instead of re-reading + decrypting the file on every get(); the cache
+    // is replaced on every persist and dropped when encryption degrades.
+    private var cachedMap: MutableMap<String, String>? = null
+
     private fun currentMapLocked(): MutableMap<String, String> {
-        if (!useEncryption) return memoryFallback
-        if (!file.isFile || file.length() == 0L) return mutableMapOf()
+        cachedMap?.let { return it }
+        if (!useEncryption) {
+            cachedMap = memoryFallback
+            return memoryFallback
+        }
+        if (!file.isFile || file.length() == 0L) {
+            val empty = mutableMapOf<String, String>()
+            cachedMap = empty
+            return empty
+        }
         return try {
             val plaintext = decryptLocked(file.readBytes())
             val element = Json.parseToJsonElement(plaintext.decodeToString(Charsets.UTF_8)) as? JsonObject
@@ -69,6 +82,7 @@ class ApiKeyStore(context: Context) {
             element?.forEach { (key, value) ->
                 (value as? JsonPrimitive)?.contentOrNull?.let { map[key] = it }
             }
+            cachedMap = map
             map
         } catch (_: Exception) {
             // Corrupt/undecryptable store (e.g. key invalidated after a lock-screen
@@ -84,6 +98,7 @@ class ApiKeyStore(context: Context) {
         if (!useEncryption) {
             memoryFallback.clear()
             memoryFallback.putAll(map)
+            cachedMap = memoryFallback
             return
         }
         try {
@@ -97,10 +112,12 @@ class ApiKeyStore(context: Context) {
                 file.writeBytes(encrypted)
                 tmp.delete()
             }
+            cachedMap = map.toMutableMap()
         } catch (_: Exception) {
             useEncryption = false
             memoryFallback.clear()
             memoryFallback.putAll(map)
+            cachedMap = memoryFallback
         }
     }
 

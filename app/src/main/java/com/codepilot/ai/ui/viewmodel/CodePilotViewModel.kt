@@ -110,6 +110,8 @@ data class CodePilotUiState(
     val sessions: List<ChatSessionUi> = emptyList(),
     val selectedSessionId: String? = null,
     val messages: List<ChatMessageUi> = emptyList(),
+    /** True when the session has more history than the loaded window (Phase 4). */
+    val messagesHasMore: Boolean = false,
     val toolActivity: List<ToolActivityUi> = emptyList(),
     val isAgentWorking: Boolean = false,
     val isLoading: Boolean = true,
@@ -199,6 +201,8 @@ class CodePilotViewModel(private val container: AppContainer) : ViewModel() {
     private var sessionsJob: Job? = null
     private var messagesJob: Job? = null
     private var sendJob: Job? = null
+    private var messagesLimit: Int = 200
+    private val runChangedFiles = mutableListOf<String>()
     private var approvalDeferred: CompletableDeferred<Boolean>? = null
     private val autosaveJobs = mutableMapOf<String, Job>()
     private var terminalJob: Job? = null
@@ -817,7 +821,7 @@ class CodePilotViewModel(private val container: AppContainer) : ViewModel() {
             _state.update { it.copy(tabDiagnostics = emptyList()) }
             return
         }
-        val diagnostics = if (tab.text.length <= 128 * 1024) {
+        val diagnostics = if (tab.text.length <= 64 * 1024) {
             EditorLogic.diagnose(tab.text, tab.fileName)
         } else {
             listOf(EditorLogic.Diagnostic(1, EditorLogic.Severity.INFO, "Diagnostics paused for very large files"))
@@ -1182,16 +1186,30 @@ class CodePilotViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
-    private fun loadMessages(sessionId: String) {
+    private fun loadMessages(sessionId: String, resetWindow: Boolean = true) {
+        if (resetWindow) messagesLimit = 200
+        val limit = messagesLimit
         messagesJob?.cancel()
         messagesJob = viewModelScope.launch {
-            db.chatMessageDao().observeForSession(sessionId).collect { entities ->
+            db.chatMessageDao().observeRecentForSession(sessionId, limit).collect { entities ->
                 // Ignore stale emissions after switching sessions mid-flight.
                 if (_state.value.selectedSessionId == sessionId) {
-                    _state.update { it.copy(messages = entities.map { msg -> msg.toUi() }) }
+                    _state.update {
+                        it.copy(
+                            messages = entities.map { msg -> msg.toUi() },
+                            messagesHasMore = entities.size >= limit
+                        )
+                    }
                 }
             }
         }
+    }
+
+    /** Load the next older window of chat history (Phase 4 pagination). */
+    fun loadOlderMessages() {
+        val sessionId = _state.value.selectedSessionId ?: return
+        messagesLimit += 200
+        loadMessages(sessionId, resetWindow = false)
     }
 
     fun sendMessage(rawText: String) {
@@ -1248,6 +1266,7 @@ class CodePilotViewModel(private val container: AppContainer) : ViewModel() {
 
     private fun startAgentRun(taskText: String, insertUserMessage: Boolean) {
         if (taskText.isBlank()) return
+        runChangedFiles.clear()
         sendJob?.cancel()
         approvalDeferred?.cancel()
         sendJob = viewModelScope.launch {
@@ -1372,8 +1391,11 @@ class CodePilotViewModel(private val container: AppContainer) : ViewModel() {
                             addTimeline(event.name, "${event.detail}$patchNote", kind)
                             addToolActivity(event.name, if (event.success) "ok" else "failed", event.detail)
                             if (event.success && event.changedFiles.isNotEmpty()) {
+                                runChangedFiles.addAll(event.changedFiles)
                                 refreshTree()
                                 reloadOpenTabsAfterAgentChange(event.changedFiles)
+                                // Keep an open Git tab honest about agent edits.
+                                if (_state.value.gitStatus?.isRepository == true) refreshGit()
                             }
                         }
                         is AgentEvent.ApprovalRequested -> {
@@ -1386,10 +1408,19 @@ class CodePilotViewModel(private val container: AppContainer) : ViewModel() {
                         }
                         is AgentEvent.Completed -> {
                             completedFinalText = event.finalText
+                            // Phase 4: the persisted assistant reply always names
+                            // what actually changed on disk in this run.
+                            val changedNote = runChangedFiles.distinct().sorted()
+                                .takeIf { it.isNotEmpty() }?.joinToString(", ")
+                            val persistedText = if (changedNote.isNullOrBlank()) {
+                                event.finalText
+                            } else {
+                                event.finalText.trimEnd() + "\n\nFiles changed: $changedNote"
+                            }
                             db.chatMessageDao().insert(
                                 ChatMessageEntity(
                                     "msg-${UUID.randomUUID()}", sessionId, MessageRole.ASSISTANT.name,
-                                    event.finalText, createdAt = System.currentTimeMillis()
+                                    persistedText, createdAt = System.currentTimeMillis()
                                 )
                             )
                             db.agentRunDao().upsert(
@@ -1404,7 +1435,12 @@ class CodePilotViewModel(private val container: AppContainer) : ViewModel() {
                             db.chatMessageDao().insert(
                                 ChatMessageEntity(
                                     "msg-${UUID.randomUUID()}", sessionId, MessageRole.ASSISTANT.name,
-                                    "Agent run failed: ${event.message}", createdAt = System.currentTimeMillis()
+                                    "Agent run failed: ${event.message}" +
+                                        runChangedFiles.distinct().sorted()
+                                            .takeIf { it.isNotEmpty() }
+                                            ?.let { "\n\nFiles changed before the failure: ${it.joinToString(", ")}" }
+                                            .orEmpty(),
+                                    createdAt = System.currentTimeMillis()
                                 )
                             )
                             db.agentRunDao().upsert(
