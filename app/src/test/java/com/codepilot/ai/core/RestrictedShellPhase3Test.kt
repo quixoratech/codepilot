@@ -32,7 +32,7 @@ class RestrictedShellPhase3Test {
         File(root, "a.txt").writeText("one two\nthree\nfour five six")
         assertEquals("hello world", RestrictedShell.executeSession(root, "", "echo hello world").output)
         val wc = RestrictedShell.executeSession(root, "", "wc a.txt").output
-        assertTrue(wc.contains("3"), wc)
+        assertTrue(wc, wc.contains("3"))
         assertEquals("one two", RestrictedShell.executeSession(root, "", "head -n 1 a.txt").output)
         assertEquals("four five six", RestrictedShell.executeSession(root, "", "tail -n 1 a.txt").output)
     }
@@ -57,7 +57,7 @@ class RestrictedShellPhase3Test {
         File(root, "victim.txt").writeText("x")
         val refused = RestrictedShell.executeSession(root, "", "rm victim.txt")
         assertEquals(2, refused.exitCode)
-        assertTrue(refused.output.contains("--confirm"), refused.output)
+        assertTrue(refused.output, refused.output.contains("--confirm"))
         assertTrue(File(root, "victim.txt").exists())
         val done = RestrictedShell.executeSession(root, "", "rm --confirm victim.txt")
         assertEquals(0, done.exitCode)
@@ -79,16 +79,16 @@ class RestrictedShellPhase3Test {
         val root = fixture()
         val python = RestrictedShell.executeSession(root, "", "python3 script.py")
         assertEquals(1, python.exitCode)
-        assertTrue(python.output.contains("not available"), python.output)
+        assertTrue(python.output, python.output.contains("not available"))
         val node = RestrictedShell.executeSession(root, "", "node server.js")
         assertEquals(1, node.exitCode)
-        assertTrue(node.output.contains("Remote (SSH)"), node.output)
+        assertTrue(node.output, node.output.contains("Remote (SSH)"))
     }
 
     @Test
     fun escapingCwdIsConfined() {
         val root = fixture()
         val result = RestrictedShell.executeSession(root, "", "ls ../..")
-        assertTrue(result.output.startsWith("Error:"), result.output)
+        assertTrue(result.output, result.output.startsWith("Error:"))
     }
 }

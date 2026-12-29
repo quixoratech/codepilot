@@ -70,7 +70,14 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfig = signingConfigs.getByName("release")
+            // Attach the signing config ONLY when credentials were supplied;
+            // AGP 8.x hard-fails packaging for an assigned-but-empty config
+            // ("missing required property storeFile") instead of emitting an
+            // unsigned APK (CI run 52544670535).
+            val releaseSigning = signingConfigs.getByName("release")
+            if (releaseSigning.storeFile != null) {
+                signingConfig = releaseSigning
+            }
         }
     }
 

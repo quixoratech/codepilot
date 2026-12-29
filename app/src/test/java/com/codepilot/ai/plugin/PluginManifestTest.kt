@@ -56,7 +56,7 @@ class PluginManifestTest {
         val info = manager.load(File(root, "demo"))
         assertFalse(info.isUsable)
         val error = info.loadError.orEmpty()
-        assertTrue(error.contains("API") || error.contains("permission") || error.contains("not found"), error)
+        assertTrue(error, error.contains("API") || error.contains("permission") || error.contains("not found"))
         val problems = manager.validate(info.manifest, File(root, "demo"))
         assertTrue(problems.any { it.contains("Unknown permission") })
         assertTrue(problems.any { it.contains("API") })
