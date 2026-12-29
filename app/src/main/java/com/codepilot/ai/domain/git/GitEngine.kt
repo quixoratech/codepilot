@@ -181,7 +181,8 @@ class GitEngine {
     }
 
     private fun indexBlobBytes(repo: org.eclipse.jgit.lib.Repository, repoRel: String): ByteArray? {
-        val id = repo.index.entries.firstOrNull { it.pathString == repoRel }?.objectId ?: return null
+        val index = org.eclipse.jgit.dircache.DirCache.read(repo)
+        val id = index.getEntry(repoRel)?.objectId ?: return null
         return repo.newObjectReader().use { it.open(id).bytes }
     }
 
