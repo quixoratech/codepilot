@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
@@ -159,5 +160,5 @@ class ProviderHttp(private val client: OkHttpClient) {
 }
 
 /** MediaType shared by all JSON POST adapters. */
-val JSON_MEDIA_TYPE = okhttp3.MediaType.Companion.toMediaType("application/json; charset=utf-8")
+val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
