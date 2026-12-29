@@ -291,6 +291,11 @@ jobs:
             if grep -q "What went wrong" "$f"; then
               echo "::error title=$f root cause::$(grep -A14 "What went wrong" "$f" | head -16 | esc)"
             fi
+            # Kotlin compiler errors (e: file:...:line:col message).
+            KERR="$(grep -E '^e: ' "$f" | head -40)"
+            if [ -n "$KERR" ]; then
+              echo "::error title=$f kotlin errors::$(printf '%s' "$KERR" | esc)"
+            fi
             # Key signal lines (missing classes, failing tasks, lint, tests).
             SIG="$(grep -E "Missing classes|Execution failed for task|error:|Lint found|FAILED|tests? (completed|failed)|Renamed APK" "$f" | head -14 | esc)"
             if [ -n "$SIG" ]; then
