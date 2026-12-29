@@ -284,10 +284,10 @@ class CodePilotViewModel(private val container: AppContainer) : ViewModel() {
             seedProfilesIfNeeded()
             db.agentProfileDao().observeAll().collect { entities ->
                 val profiles = entities.map { it.toUi() }
+                val selected = profiles.firstOrNull { it.id == _state.value.selectedProfileId }?.id
+                    ?: profiles.firstOrNull { it.isEnabled }?.id
+                    ?: profiles.firstOrNull()?.id
                 _state.update { current ->
-                    val selected = profiles.firstOrNull { it.id == current.selectedProfileId }?.id
-                        ?: profiles.firstOrNull { it.isEnabled }?.id
-                        ?: profiles.firstOrNull()?.id
                     current.copy(profiles = profiles, selectedProfileId = selected)
                 }
                 selected?.let { pid ->
