@@ -88,7 +88,11 @@ class TofuHostKeyRepository(private val file: File) : HostKeyRepository {
         list.removeAll { it.host.equals(hostkey.host, ignoreCase = true) && it.type == hostkey.type }
         // JSch host identity is port-less; the port field is retained (always
         // 22) only for on-disk format compatibility.
-        list.add(Entry(hostkey.host, 22, hostkey.type, Base64.getEncoder().encodeToString(hostkey.key)))
+        // HostKey.getKey() returns Base64 text; normalize to raw bytes -> canonical Base64.
+        val rawKeyB64 = Base64.getEncoder().encodeToString(
+            Base64.getDecoder().decode(hostkey.key.replace(Regex("\\s"), ""))
+        )
+        list.add(Entry(hostkey.host, 22, hostkey.type, rawKeyB64))
         persist(list)
     }
 
